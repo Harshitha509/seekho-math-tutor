@@ -201,4 +201,4 @@ Use the sample dropdown to try it without uploading. Open `localhost:8501/?teach
 - The [OpenAI Python client](https://github.com/openai/openai-python), used for Groq's OpenAI-compatible API
 - [google-genai](https://github.com/googleapis/python-genai) for the Gemini backend
 
-I built this with help from Claude Code as an AI coding tool, which the assignment allows. The design decisions and the testing were mine.
+Built with help from Claude Code (AI coding assistant). Design decisions, testing and model choices are my own.
