@@ -57,6 +57,9 @@ MATH_WORDS = {"sqrt", "sin", "cos", "tan", "theta", "θ", "pi"}
 # A bare number after one of these words ("the answer is 4") is an answer, not just a number in a sentence.
 ANSWER_WORDS = {"is", "answer", "equals", "hai", "है"}
 TRANSFORMS = standard_transformations + (implicit_multiplication_application,)
+# Lead-ins a student may put before the maths ("is it 56?", "I think x = 4"); stripped before parsing.
+LEAD_INS = re.compile(r"^\s*(?:so|i think|is it|is the final answer|is the answer|the final answer is|"
+                      r"the answer is|answer is|answer)\b[\s,:]*", re.IGNORECASE)
 TOKEN = re.compile(r"(?P<word>[A-Za-zθऀ-ॿ]+(?:_\w+)?)|(?P<num>\d+(?:\.\d+)?)|(?P<op>[=+\-*/^()])")
 
 
@@ -85,6 +88,9 @@ def _to_sympy(tokens):
 
 def maths_pieces(text):
     """Every piece of maths in a reply, e.g. "2x + 6 = 14 so the answer is 4" -> ["Eq(2*x + 6, 14)", "4"]."""
+    text = text.strip().rstrip("?").strip()
+    while LEAD_INS.match(text):
+        text = LEAD_INS.sub("", text, count=1)
     text = (text.replace("×", "*").replace("−", "-").replace("÷", "/").replace("√", "sqrt")
                 .replace("²", "^2"))
     # Students write "7 x 8" for times; an x between two numbers is multiplication, not the variable.
@@ -240,12 +246,21 @@ def _check_with_sympy(state, pieces):
     if state["stage"] == "final_answer":
         return _check_final(state, pieces)
 
+    # If the wrong line was itself an answer (like "54" or "c = sqrt(90)"), the right answer IS the fix.
+    wrong_sympy = state["steps"][state["wrong_line"] - 1]["sympy_expr"]
+    answer_line = _is_solved_form(wrong_sympy)
+
     verdicts = [(p, _check_line(state, p)) for p in pieces]
-    fixed = next((p for p, v in verdicts if v == "correct"), None)
+    fixed = next((p for p, v in verdicts
+                  if v == "correct" and (answer_line or _check_final(state, [p])[0] != "solved")), None)
     if fixed is None and "wrong" not in [v for _, v in verdicts]:
         if _check_final(state, pieces)[0] == "solved":
-            # e.g. ap_formula: SymPy can't compare a_10 with a_n, but it can confirm a_10 = 21.
-            return "solved", "SymPy: the reply contains the correct final answer."
+            if answer_line:
+                # e.g. ap_formula: SymPy can't compare a_10 with a_n, but it can confirm a_10 = 21.
+                return "solved", "SymPy: the reply contains the correct final answer."
+            # Right answer but no corrected line yet: we still want to see the mistake fixed.
+            state["answer_given"] = True
+            return "answer_only", "SymPy: correct final answer, but line not shown."
     if fixed is None:
         decided = next((v for _, v in verdicts if v), None)
         notes = {"wrong": "SymPy: the reply does not follow from the previous line.",
@@ -254,6 +269,8 @@ def _check_with_sympy(state, pieces):
 
     # The line is fixed. If the same reply also gives a final answer, check that too.
     _move_to_final_stage(state, fixed)
+    if state.get("answer_given"):
+        return "solved", "SymPy: line fixed, and they gave the right answer earlier."
     rest = [p for p in pieces if p != fixed]
     if not rest:
         if _check_final(state, [fixed])[0] == "solved":
@@ -321,6 +338,21 @@ def _is_empty_ack(text):
     return len(words) <= 4 and all(w in ACK_WORDS for w in words)
 
 
+def _solved_message(state):
+    # Fixed text, so it's always accurate and costs no LLM call.
+    n = state["wrong_line"]
+    return {"en": f"Well done, you fixed line {n} and got the right answer.",
+            "hi": f"बहुत बढ़िया, तुमने लाइन {n} ठीक की और सही जवाब निकाला।"}[state["language"]]
+
+
+def _answer_only_message(state):
+    n = state["wrong_line"]
+    return {"en": f"That's the right answer! Now quickly show me what line {n} should be, so we know the "
+                  "mistake is fixed.",
+            "hi": f"यह सही जवाब है! अब जल्दी से दिखाओ कि लाइन {n} क्या होनी चाहिए, ताकि गलती ठीक हो जाए।"
+            }[state["language"]]
+
+
 def _nudge(state):
     n = state["wrong_line"]
     if state["stage"] == "final_answer":
@@ -334,7 +366,7 @@ def _fallback_hint(state, outcome=None):
     n = state["wrong_line"]
     line = state["steps"][n - 1]["written_text"]
     if outcome == "solved":
-        return {"en": "Well done, that's the right answer!", "hi": "बहुत बढ़िया, यह सही जवाब है!"}[state["language"]]
+        return _solved_message(state)
     if outcome == "line_fixed":
         return {"en": f"Right, line {n} is correct now. Carry on: what final answer do you get?",
                 "hi": f"सही, लाइन {n} अब ठीक है। आगे बढ़ो: आख़िरी जवाब क्या आता है?"}[state["language"]]
@@ -353,9 +385,9 @@ def _what_to_write(state, outcome):
     up_guide = SMALLER_STEP if level == MAX_LEVEL else f"Then write a level {up} hint. {LEVEL_GUIDE[up]}"
     honest = "Start honestly, e.g. \"Not quite.\" No praise and no words like 'close' or 'almost'."
     rules = {
-        "line_fixed": (f"They fixed line {state['wrong_line']} correctly. Praise that in a few words, then ask "
-                       "them to carry on from that line and tell you the final answer."),
-        "solved": "They have the correct final answer. Praise them warmly in one or two sentences. No new question.",
+        "line_fixed": (f"Say in a few words that line {state['wrong_line']} is right now, then ask them to "
+                       "carry on from it and tell you the final answer."),
+        "solved": "They have the correct final answer. Say so in one short sentence. No new question.",
         "partial": f"Say briefly what is right so far, then give a fresh level {level} hint. {LEVEL_GUIDE[level]}",
         "wrong": f"{honest} {up_guide}",
         "dont_know": f"Reassure them without praising. {up_guide}",
@@ -415,7 +447,8 @@ Conversation so far:
 
 {task}
 
-Rules: 2-3 short sentences, kind and honest, like a good teacher. Never write the corrected line,
+Rules: 2-3 short sentences, specific and kind, like a teacher's note in the margin. No generic chatbot
+phrases such as "Keep up the great work!", "Great effort!" or "You've got this!". Never write the corrected line,
 the value of the unknown, or the final answer. Write the message in {LANGUAGES[state['language']]}.{retry_rule}
 Return ONLY JSON: {{"classification": "<{'|'.join(CLASSES)} or null>", "message": "<your message>"}}"""
 
@@ -472,6 +505,7 @@ def start_session(extracted, check, language="en"):
         "solved": False,
         "stage": "fix_line",  # then "final_answer"
         "fixed_line": None,
+        "answer_given": False,  # right final answer seen before the corrected line
         "leaks_blocked": 0,
         "fallbacks": 0,
         "llm_error": None,
@@ -502,15 +536,24 @@ def tutor_reply(state, student_text):
         else:
             outcome, note = _check_with_sympy(state, pieces)
             decided_by = "sympy" if outcome else "llm"
-        outcome, message = _generate(state, student_text, outcome, note)
+        if outcome == "solved":
+            message = _solved_message(state)
+        elif outcome == "answer_only":
+            message = _answer_only_message(state)
+        else:
+            outcome, message = _generate(state, student_text, outcome, note)
+            if outcome == "solved":  # the LLM decided it (SymPy couldn't): still use the fixed wording
+                message = _solved_message(state)
 
         if outcome == "line_fixed" and decided_by == "llm" and not pieces:
             # Knowing the rule isn't the same as fixing the line: only written maths can move them on.
             outcome, message = _generate(state, student_text, "partial", None)
         elif outcome == "line_fixed" and decided_by == "llm":
             _move_to_final_stage(state, student_text)
+            if state.get("answer_given"):
+                outcome, message = "solved", _solved_message(state)
 
-    classification = {"line_fixed": "correct", "solved": "correct"}.get(outcome, outcome)
+    classification = {"line_fixed": "correct", "solved": "correct", "answer_only": "partial"}.get(outcome, outcome)
     state["history"].append({"role": "student", "text": student_text, "classification": classification,
                              "outcome": outcome, "decided_by": decided_by})
 

@@ -1,6 +1,7 @@
 """Phase 4: Streamlit app. Run with:  streamlit run app.py"""
 
 import os
+import re
 import tempfile
 
 import pandas as pd
@@ -13,8 +14,9 @@ from verify import check_steps
 SAMPLES_DIR = "samples"
 TEXT = {
     "en": {
-        "title": "Maths Tutor",
-        "intro": "Upload a photo of the question and your working. I'll help you find and fix your mistake.",
+        "title": "Seekho Maths Tutor",
+        "intro": "Upload your working. I'll help you find where it went wrong, without giving away the answer.",
+        "steps": ["1. Upload", "2. Check what I read", "3. Fix it with hints"],
         "upload": "Upload a photo", "or_sample": "...or try a sample", "use_sample": "Use this sample",
         "reading": "Reading your work...", "checking": "Checking your steps...", "thinking": "Thinking...",
         "check_title": "Is this what you wrote?",
@@ -27,8 +29,9 @@ TEXT = {
         "failed": "Sorry, something went wrong. Please try again.",
     },
     "hi": {
-        "title": "गणित ट्यूटर",
-        "intro": "सवाल और अपने हल की फ़ोटो अपलोड करो। मैं गलती ढूँढकर ठीक करने में मदद करूँगा।",
+        "title": "Seekho गणित ट्यूटर",
+        "intro": "अपना हल अपलोड करो। मैं जवाब बताए बिना यह ढूँढने में मदद करूँगा कि गलती कहाँ हुई।",
+        "steps": ["1. अपलोड", "2. जाँचो मैंने क्या पढ़ा", "3. हिंट से ठीक करो"],
         "upload": "फ़ोटो अपलोड करो", "or_sample": "...या कोई सैंपल चुनो", "use_sample": "यह सैंपल लो",
         "reading": "तुम्हारा हल पढ़ रहा हूँ...", "checking": "स्टेप्स जाँच रहा हूँ...", "thinking": "सोच रहा हूँ...",
         "check_title": "क्या तुमने यही लिखा था?",
@@ -41,6 +44,14 @@ TEXT = {
         "failed": "माफ़ करना, कुछ गड़बड़ हो गई। फिर से कोशिश करो।",
     },
 }
+
+
+# Labels students write before a line: "QUESTION :", "Step 2 =>", "Answer =".
+LABEL = re.compile(r"^\s*(?:question|step\s*\d+|answer|ans)\b\s*(?:=>|->|:|=|-)?\s*", re.IGNORECASE)
+
+
+def without_label(text):
+    return LABEL.sub("", text, count=1) or text
 
 
 def friendly_error(error_text, t):
@@ -138,11 +149,11 @@ def run_check(t):
 def show_steps(t):
     extracted, check = st.session_state.extracted, st.session_state.check
     st.subheader(t["your_steps"])
-    st.markdown(f"**{t['question']}:** {extracted['question']}")
+    st.markdown(f"**{t['question']}:** {without_label(extracted['question'])}")
     lines = []
     for step in extracted["steps"]:
         # Escape Markdown so "2*x*3" shows as written instead of turning into italics.
-        written = step["written_text"].replace("*", r"\*").replace("_", r"\_").replace("$", r"\$")
+        written = without_label(step["written_text"]).replace("*", r"\*").replace("_", r"\_").replace("$", r"\$")
         text = f"{t['line']} {step['line_no']}: {written}"
         # Gently highlighting the wrong line is the L0 hint, so it's fine to show.
         lines.append(f":orange-background[{text}]" if step["line_no"] == check["first_wrong_step"] else text)
@@ -175,12 +186,21 @@ def chat(t):
         st.rerun()
 
 
+def step_indicator(t, current):
+    labels = [f":blue-background[**{label}**]" if i == current else label
+              for i, label in enumerate(t["steps"], start=1)]
+    st.markdown("  →  ".join(labels))
+
+
 def sidebar():
     with st.sidebar:
         choice = st.radio("Language / भाषा", ["English", "हिंदी"], key="lang_choice", horizontal=True)
         st.session_state.lang = "hi" if choice == "हिंदी" else "en"
         st.button("Start over", on_click=start_over, width="stretch")
 
+        # Hidden from students; open the app with ?teacher=1 to see how it decided.
+        if st.query_params.get("teacher") != "1":
+            return
         with st.expander("Teacher view", expanded=False):
             check = st.session_state.get("check")
             state = st.session_state.get("tutor")
@@ -203,16 +223,22 @@ def sidebar():
 
 
 def main():
-    st.set_page_config(page_title="Maths Tutor", page_icon="✏️", layout="wide")
+    st.set_page_config(page_title="Seekho Maths Tutor", page_icon="✏️", layout="wide")
     sidebar()
     t = TEXT[st.session_state.lang]
     st.title(t["title"])
+    st.caption(t["intro"])
+    if "extracted" not in st.session_state:
+        step_indicator(t, 1)
+    elif not st.session_state.get("confirmed"):
+        step_indicator(t, 2)
+    else:
+        step_indicator(t, 3)
 
     if st.session_state.get("error"):
         st.warning(st.session_state.pop("error"))
 
     if "extracted" not in st.session_state:
-        st.write(t["intro"])
         choose_image(t)
     elif not st.session_state.get("confirmed"):
         confirm_transcription(t)
@@ -223,9 +249,6 @@ def main():
         if st.session_state.check["first_wrong_step"] is None:
             show_steps(t)
             st.success(t["all_correct"])
-            if not st.session_state.get("celebrated"):
-                st.balloons()
-                st.session_state.celebrated = True
             return
         col_steps, col_chat = st.columns([2, 3])
         with col_steps:

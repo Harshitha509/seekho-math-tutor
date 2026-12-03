@@ -16,7 +16,9 @@ def texts(at):
 
 def main():
     sample = sys.argv[1] if len(sys.argv) > 1 else "linear_move.jpeg"
-    at = AppTest.from_file("app.py", default_timeout=TIMEOUT).run()
+    at = AppTest.from_file("app.py", default_timeout=TIMEOUT)
+    at.query_params["teacher"] = "1"  # show the Teacher view so we can check it hides secrets
+    at.run()
     assert not at.exception, at.exception
 
     # 1. Pick a sample and read it.
