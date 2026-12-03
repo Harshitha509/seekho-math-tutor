@@ -5,3 +5,4 @@ openai
 sympy
 streamlit
 pandas
+pillow

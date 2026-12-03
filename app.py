@@ -1,5 +1,6 @@
 """Phase 4: Streamlit app. Run with:  streamlit run app.py"""
 
+import hashlib
 import os
 import re
 import tempfile
@@ -27,6 +28,9 @@ TEXT = {
         "solved": "You solved it! Press 'Start over' to try another question.",
         "busy": "The tutor is busy right now. Please try again in a minute.",
         "failed": "Sorry, something went wrong. Please try again.",
+        "no_maths": ("I couldn't find a maths question and working in this photo. "
+                     "Try a clearer photo of your notebook page."),
+        "try_again": "Try again",
     },
     "hi": {
         "title": "Seekho गणित ट्यूटर",
@@ -42,6 +46,8 @@ TEXT = {
         "solved": "तुमने हल कर लिया! दूसरा सवाल करने के लिए 'Start over' दबाओ।",
         "busy": "ट्यूटर अभी व्यस्त है। एक मिनट बाद फिर कोशिश करो।",
         "failed": "माफ़ करना, कुछ गड़बड़ हो गई। फिर से कोशिश करो।",
+        "no_maths": "इस फ़ोटो में मुझे गणित का सवाल और हल नहीं मिला। अपनी कॉपी के पन्ने की साफ़ फ़ोटो लो।",
+        "try_again": "फिर से कोशिश करो",
     },
 }
 
@@ -75,28 +81,47 @@ def save_upload(uploaded):
 
 
 def read_image(path, t):
+    """Read the photo once. Returns True on success; on failure remembers why, and never reruns."""
+    st.session_state.pop("read_problem", None)
+    st.session_state.pop("retry_path", None)
     with st.spinner(t["reading"]):
         extracted = extract_steps(path)
     if "error" in extracted:
-        st.session_state.error = friendly_error(extracted["error"], t)
-        return
+        st.session_state.read_problem = friendly_error(extracted["error"], t)
+        st.session_state.retry_path = path  # a busy API may work next time, so offer a retry
+        return False
+    if not extracted["question"] or not extracted["steps"]:
+        # Retrying gives the same answer for the same photo, so no retry button here.
+        st.session_state.read_problem = t["no_maths"]
+        return False
     st.session_state.image_path = path
     st.session_state.extracted = extracted
+    return True
 
 
 def choose_image(t):
-    # A key lets "Start over" clear the upload too; otherwise the same photo is read again at once.
+    # A key lets "Start over" clear the upload too.
     uploaded = st.file_uploader(t["upload"], type=["jpg", "jpeg", "png"], key="uploader")
     if uploaded is not None:
-        read_image(save_upload(uploaded), t)
-        st.rerun()
+        # The file stays in the uploader on every rerun, so remember which one we've already read.
+        file_hash = hashlib.sha256(uploaded.getvalue()).hexdigest()
+        if st.session_state.get("upload_hash") != file_hash:
+            st.session_state.upload_hash = file_hash
+            if read_image(save_upload(uploaded), t):
+                st.rerun()
 
     samples = sorted(f for f in os.listdir(SAMPLES_DIR) if f.lower().endswith((".jpg", ".jpeg", ".png")))
     col1, col2 = st.columns([3, 1], vertical_alignment="bottom")
     choice = col1.selectbox(t["or_sample"], samples)
     if col2.button(t["use_sample"], key="use_sample"):
-        read_image(os.path.join(SAMPLES_DIR, choice), t)
-        st.rerun()
+        if read_image(os.path.join(SAMPLES_DIR, choice), t):
+            st.rerun()
+
+    if st.session_state.get("read_problem"):
+        st.warning(st.session_state.read_problem)
+        if st.session_state.get("retry_path") and st.button(t["try_again"], key="try_again"):
+            if read_image(st.session_state.retry_path, t):
+                st.rerun()
 
 
 def confirm_transcription(t):

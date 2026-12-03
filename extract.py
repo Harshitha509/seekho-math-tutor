@@ -4,6 +4,9 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
+
+from PIL import Image
 
 from llm import LLMError, ask_json, default_backend
 
@@ -46,14 +49,16 @@ MAX_ATTEMPTS = 2  # one try plus one retry if the JSON parses but has the wrong 
 
 # Reading an image is the most expensive call, so each image is read once and remembered.
 CACHE_FILE = os.path.join(".cache", "extractions.json")
+MAX_SIDE = 1280  # px; big phone photos cost far more vision tokens and aren't read any better
 
 
 def _validate(data):
     """Check the model's reply has the shape later phases rely on, and tidy it."""
     if not isinstance(data.get("question"), str):
         raise ValueError("'question' missing or not a string")
-    if not isinstance(data.get("steps"), list) or not data["steps"]:
-        raise ValueError("'steps' missing or empty")
+    # An empty list is allowed: it means the photo has no maths, which the app reports to the student.
+    if not isinstance(data.get("steps"), list):
+        raise ValueError("'steps' missing or not a list")
 
     steps = []
     for i, step in enumerate(data["steps"], start=1):
@@ -117,17 +122,36 @@ def extract_steps(image_path, backend=None, use_cache=True):
     return result
 
 
+def _shrink(image_path):
+    """Write a smaller JPEG copy for the model. The cache key still uses the original file."""
+    with Image.open(image_path) as img:
+        img = img.convert("RGB")  # PNG screenshots can have transparency, which JPEG can't store
+        img.thumbnail((MAX_SIDE, MAX_SIDE))
+        handle, small_path = tempfile.mkstemp(suffix=".jpg")
+        os.close(handle)
+        img.save(small_path, "JPEG", quality=85)
+    return small_path
+
+
 def _read_image(image_path, backend):
+    try:
+        small_path = _shrink(image_path)
+    except OSError as e:
+        return {"error": f"could not open the image: {e}"}
+
     last_problem = ""
-    for _ in range(MAX_ATTEMPTS):
-        try:
-            data = ask_json(PROMPT, image_path=image_path, backend=backend)
-        except LLMError as e:
-            return {"error": str(e)}
-        try:
-            return _validate(data)
-        except ValueError as e:
-            last_problem = str(e)
+    try:
+        for _ in range(MAX_ATTEMPTS):
+            try:
+                data = ask_json(PROMPT, image_path=small_path, backend=backend)
+            except LLMError as e:
+                return {"error": str(e)}
+            try:
+                return _validate(data)
+            except ValueError as e:
+                last_problem = str(e)
+    finally:
+        os.remove(small_path)
 
     return {"error": f"model returned the wrong JSON shape after {MAX_ATTEMPTS} attempts ({last_problem})"}
 

@@ -33,6 +33,9 @@ def main():
     if "error" in extracted:
         print("Could not read the image:", extracted["error"])
         return
+    if not extracted["question"] or not extracted["steps"]:
+        print("I couldn't find a maths question and working in this photo.")
+        return
 
     print("\nQuestion:", extracted["question"])
     for step in extracted["steps"]:
