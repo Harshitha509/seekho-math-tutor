@@ -3,7 +3,8 @@
 Run:  python test_upload.py
 
 Checks that a failed read shows one message and doesn't loop, that "Try again" retries,
-that a photo with no maths gets the right message, and that images are shrunk before sending.
+that the real error appears in the teacher view, that a photo with no maths gets the right
+message, and that images are shrunk before sending.
 """
 
 import io
@@ -56,12 +57,18 @@ def main():
     extract._save_to_cache = lambda key, result: None  # keep test images out of the real cache
 
     # (a) Rate limit: one message, no loop, and Try again retries only when clicked.
-    at = AppTest.from_file(APP, default_timeout=30).run()
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.query_params["teacher"] = "1"
+    at.run()
+    assert not any("Upload" in m.value and "→" in m.value for m in at.markdown), "step indicator still shown"
     at.file_uploader[0].upload("screenshot.png", random_png(1), "image/png")
     at.run()
     assert len(calls) == 1, f"expected 1 vision call, got {len(calls)}"
     assert len(warnings(at)) == 1 and "busy" in warnings(at)[0], warnings(at)
     print(f"(a) failed read: 1 call, message: {warnings(at)[0]!r}")
+    teacher = [m.value for m in at.sidebar.markdown if "Last error" in m.value]
+    assert teacher and "rate limited (stub)" in teacher[0], "real error missing from teacher view"
+    print(f"    teacher view: {teacher[0][:90]}...")
 
     at.run()  # an unrelated rerun must not read the photo again
     assert len(calls) == 1, f"photo was read again on rerun ({len(calls)} calls)"

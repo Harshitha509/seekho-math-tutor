@@ -1,6 +1,7 @@
 """Phase 4: Streamlit app. Run with:  streamlit run app.py"""
 
 import hashlib
+import logging
 import os
 import re
 import tempfile
@@ -17,7 +18,6 @@ TEXT = {
     "en": {
         "title": "Seekho Maths Tutor",
         "intro": "Upload your working. I'll help you find where it went wrong, without giving away the answer.",
-        "steps": ["1. Upload", "2. Check what I read", "3. Fix it with hints"],
         "upload": "Upload a photo", "or_sample": "...or try a sample", "use_sample": "Use this sample",
         "reading": "Reading your work...", "checking": "Checking your steps...", "thinking": "Thinking...",
         "check_title": "Is this what you wrote?",
@@ -35,7 +35,6 @@ TEXT = {
     "hi": {
         "title": "Seekho गणित ट्यूटर",
         "intro": "अपना हल अपलोड करो। मैं जवाब बताए बिना यह ढूँढने में मदद करूँगा कि गलती कहाँ हुई।",
-        "steps": ["1. अपलोड", "2. जाँचो मैंने क्या पढ़ा", "3. हिंट से ठीक करो"],
         "upload": "फ़ोटो अपलोड करो", "or_sample": "...या कोई सैंपल चुनो", "use_sample": "यह सैंपल लो",
         "reading": "तुम्हारा हल पढ़ रहा हूँ...", "checking": "स्टेप्स जाँच रहा हूँ...", "thinking": "सोच रहा हूँ...",
         "check_title": "क्या तुमने यही लिखा था?",
@@ -60,8 +59,19 @@ def without_label(text):
     return LABEL.sub("", text, count=1) or text
 
 
+log = logging.getLogger("seekho")
+if not log.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+
 def friendly_error(error_text, t):
-    # Never show raw API errors or stack traces to a student.
+    # Students only see a friendly line; the real error goes to the terminal and the teacher view,
+    # so a quota limit can be told apart from a real bug.
+    log.warning("model call failed: %s", error_text)
+    st.session_state.last_error = str(error_text)[:500]
     busy_signs = ("429", "503", "quota", "rate", "busy", "unavailable", "timeout")
     return t["busy"] if any(s in str(error_text).lower() for s in busy_signs) else t["failed"]
 
@@ -211,22 +221,21 @@ def chat(t):
         st.rerun()
 
 
-def step_indicator(t, current):
-    labels = [f":blue-background[**{label}**]" if i == current else label
-              for i, label in enumerate(t["steps"], start=1)]
-    st.markdown("  →  ".join(labels))
-
-
 def sidebar():
     with st.sidebar:
         choice = st.radio("Language / भाषा", ["English", "हिंदी"], key="lang_choice", horizontal=True)
         st.session_state.lang = "hi" if choice == "हिंदी" else "en"
         st.button("Start over", on_click=start_over, width="stretch")
 
-        # Hidden from students; open the app with ?teacher=1 to see how it decided.
-        if st.query_params.get("teacher") != "1":
-            return
+
+def teacher_view():
+    # Hidden from students; open the app with ?teacher=1 to see how it decided.
+    if st.query_params.get("teacher") != "1":
+        return
+    with st.sidebar:
         with st.expander("Teacher view", expanded=False):
+            if st.session_state.get("last_error"):
+                st.write(f"**Last error:** {st.session_state.last_error}")
             check = st.session_state.get("check")
             state = st.session_state.get("tutor")
             if not check:
@@ -250,15 +259,13 @@ def sidebar():
 def main():
     st.set_page_config(page_title="Seekho Maths Tutor", page_icon="✏️", layout="wide")
     sidebar()
-    t = TEXT[st.session_state.lang]
+    page(TEXT[st.session_state.lang])
+    teacher_view()
+
+
+def page(t):
     st.title(t["title"])
     st.caption(t["intro"])
-    if "extracted" not in st.session_state:
-        step_indicator(t, 1)
-    elif not st.session_state.get("confirmed"):
-        step_indicator(t, 2)
-    else:
-        step_indicator(t, 3)
 
     if st.session_state.get("error"):
         st.warning(st.session_state.pop("error"))

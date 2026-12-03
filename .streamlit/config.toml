@@ -1,0 +1,3 @@
+[client]
+# Hide the toolbar menu and the Deploy button; students only need the app itself.
+toolbarMode = "minimal"
