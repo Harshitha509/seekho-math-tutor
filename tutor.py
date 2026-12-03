@@ -23,7 +23,11 @@ MAX_LEVEL = 3
 
 LEVEL_GUIDE = {
     0: "Point at the line only: name the line number and the part to look at. Don't explain any rule.",
-    1: "Ask ONE question about the maths idea behind the mistake. Don't use the student's numbers.",
+    1: "Ask ONE question that makes the student think about the rule behind the mistake. Do NOT state "
+       "the rule, hint at what it says, or say what they did wrong; the rule first appears in the level 2 "
+       "example. Good: 'When a term crosses the equals sign, what happens to it?' Bad: 'Remember the sign "
+       "flips when you move a term. What happens to the sign?' Also bad: 'Think about what happens to each "
+       "term when you multiply them by 2' (that describes the rule). Use no numbers from their working.",
     2: "Show a short worked example of the same idea with DIFFERENT numbers (never the student's own "
        "problem), then ask them to do their line the same way.",
     3: "Give a very targeted hint about the exact part of their line that is wrong, "
