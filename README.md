@@ -78,6 +78,10 @@ So a session with about 6 replies costs roughly 5,300 text tokens.
 ![Solved](docs/solved.png)
 *Half a line is checked by SymPy and marked partial; the full line plus answer solves it.*
 
+**Hindi hints.** Hints can be switched to Hindi from the sidebar, since Seekho teaches in learners' own languages.
+
+![Hindi hints](docs/hindi.png)
+
 **Photos with no maths.** If the photo has no question or no working, the app says so ("I couldn't find a maths question and working in this photo...") instead of inventing an error.
 
 ![No maths found](docs/no_math.png)
@@ -176,9 +180,6 @@ Use the sample dropdown to try it without uploading. Open `localhost:8501/?teach
 - Hints are written by an LLM, so the levels aren't perfectly strict: a lower level occasionally hints at the rule. The answer itself is blocked by a code-level leak check, which catches common wordings only.
 - It depends on Groq's free-tier limits. At the limit, the app shows "The tutor is busy".
 - Hindi hints can have small grammar slips.
-
-  ![Hindi hints](docs/hindi.png)
-  *Hints can also be given in Hindi.*
 - It runs locally and is not deployed.
 
 ## What I'd do with more time
