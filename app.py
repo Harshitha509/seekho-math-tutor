@@ -1,0 +1,238 @@
+"""Phase 4: Streamlit app. Run with:  streamlit run app.py"""
+
+import os
+import tempfile
+
+import pandas as pd
+import streamlit as st
+
+from extract import extract_steps, rebuild_sympy
+from tutor import start_session, tutor_reply
+from verify import check_steps
+
+SAMPLES_DIR = "samples"
+TEXT = {
+    "en": {
+        "title": "Maths Tutor",
+        "intro": "Upload a photo of the question and your working. I'll help you find and fix your mistake.",
+        "upload": "Upload a photo", "or_sample": "...or try a sample", "use_sample": "Use this sample",
+        "reading": "Reading your work...", "checking": "Checking your steps...", "thinking": "Thinking...",
+        "check_title": "Is this what you wrote?",
+        "check_help": "Fix any line I read wrongly, then press the button.",
+        "question": "Question", "line": "Line", "written": "What you wrote",
+        "confirm": "This is what I wrote", "all_correct": "Every step is correct. Well done! 🎉",
+        "your_steps": "Your working", "reply": "Type your answer or question...",
+        "solved": "You solved it! Press 'Start over' to try another question.",
+        "busy": "The tutor is busy right now. Please try again in a minute.",
+        "failed": "Sorry, something went wrong. Please try again.",
+    },
+    "hi": {
+        "title": "गणित ट्यूटर",
+        "intro": "सवाल और अपने हल की फ़ोटो अपलोड करो। मैं गलती ढूँढकर ठीक करने में मदद करूँगा।",
+        "upload": "फ़ोटो अपलोड करो", "or_sample": "...या कोई सैंपल चुनो", "use_sample": "यह सैंपल लो",
+        "reading": "तुम्हारा हल पढ़ रहा हूँ...", "checking": "स्टेप्स जाँच रहा हूँ...", "thinking": "सोच रहा हूँ...",
+        "check_title": "क्या तुमने यही लिखा था?",
+        "check_help": "जो लाइन गलत पढ़ी गई हो उसे ठीक करो, फिर बटन दबाओ।",
+        "question": "सवाल", "line": "लाइन", "written": "तुमने क्या लिखा",
+        "confirm": "मैंने यही लिखा था", "all_correct": "हर स्टेप सही है। बहुत बढ़िया! 🎉",
+        "your_steps": "तुम्हारा हल", "reply": "अपना जवाब या सवाल लिखो...",
+        "solved": "तुमने हल कर लिया! दूसरा सवाल करने के लिए 'Start over' दबाओ।",
+        "busy": "ट्यूटर अभी व्यस्त है। एक मिनट बाद फिर कोशिश करो।",
+        "failed": "माफ़ करना, कुछ गड़बड़ हो गई। फिर से कोशिश करो।",
+    },
+}
+
+
+def friendly_error(error_text, t):
+    # Never show raw API errors or stack traces to a student.
+    busy_signs = ("429", "503", "quota", "rate", "busy", "unavailable", "timeout")
+    return t["busy"] if any(s in str(error_text).lower() for s in busy_signs) else t["failed"]
+
+
+def start_over():
+    for key in list(st.session_state.keys()):
+        if key != "lang_choice":
+            del st.session_state[key]
+
+
+def save_upload(uploaded):
+    # extract_steps takes a file path, so write the upload to a temp file.
+    suffix = os.path.splitext(uploaded.name)[1] or ".jpg"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as f:
+        f.write(uploaded.getvalue())
+        return f.name
+
+
+def read_image(path, t):
+    with st.spinner(t["reading"]):
+        extracted = extract_steps(path)
+    if "error" in extracted:
+        st.session_state.error = friendly_error(extracted["error"], t)
+        return
+    st.session_state.image_path = path
+    st.session_state.extracted = extracted
+
+
+def choose_image(t):
+    # A key lets "Start over" clear the upload too; otherwise the same photo is read again at once.
+    uploaded = st.file_uploader(t["upload"], type=["jpg", "jpeg", "png"], key="uploader")
+    if uploaded is not None:
+        read_image(save_upload(uploaded), t)
+        st.rerun()
+
+    samples = sorted(f for f in os.listdir(SAMPLES_DIR) if f.lower().endswith((".jpg", ".jpeg", ".png")))
+    col1, col2 = st.columns([3, 1], vertical_alignment="bottom")
+    choice = col1.selectbox(t["or_sample"], samples)
+    if col2.button(t["use_sample"], key="use_sample"):
+        read_image(os.path.join(SAMPLES_DIR, choice), t)
+        st.rerun()
+
+
+def confirm_transcription(t):
+    extracted = st.session_state.extracted
+    st.subheader(t["check_title"])
+    st.caption(t["check_help"])
+
+    col_img, col_text = st.columns(2)
+    col_img.image(st.session_state.image_path, width="stretch")
+    with col_text:
+        question = st.text_input(t["question"], extracted["question"])
+        table = pd.DataFrame({t["line"]: [s["line_no"] for s in extracted["steps"]],
+                              t["written"]: [s["written_text"] for s in extracted["steps"]]})
+        edited = st.data_editor(table, hide_index=True, num_rows="fixed", width="stretch",
+                                disabled=[t["line"]], key="lines_editor")
+
+    if st.button(t["confirm"], type="primary", key="confirm"):
+        steps = [dict(s) for s in extracted["steps"]]
+        changed = []
+        for step, new_text in zip(steps, edited[t["written"]]):
+            if str(new_text).strip() != step["written_text"]:
+                step["written_text"] = str(new_text).strip()
+                changed.append(step["line_no"])
+        if changed:
+            # Only the edited lines need new SymPy, and they're done in one call.
+            with st.spinner(t["checking"]):
+                result = rebuild_sympy(steps, changed)
+            if "error" in result:
+                st.session_state.error = friendly_error(result["error"], t)
+                return
+            steps = result["steps"]
+        st.session_state.extracted = {"question": question.strip(), "steps": steps}
+        st.session_state.confirmed = True
+        st.rerun()
+
+
+def run_check(t):
+    with st.spinner(t["checking"]):
+        check = check_steps(st.session_state.extracted)
+    if "error" in check:
+        st.session_state.error = friendly_error(check["error"], t)
+        st.session_state.confirmed = False
+        return
+    st.session_state.check = check
+    if check["first_wrong_step"] is not None:
+        with st.spinner(t["thinking"]):
+            st.session_state.tutor = start_session(st.session_state.extracted, check, st.session_state.lang)
+
+
+def show_steps(t):
+    extracted, check = st.session_state.extracted, st.session_state.check
+    st.subheader(t["your_steps"])
+    st.markdown(f"**{t['question']}:** {extracted['question']}")
+    lines = []
+    for step in extracted["steps"]:
+        # Escape Markdown so "2*x*3" shows as written instead of turning into italics.
+        written = step["written_text"].replace("*", r"\*").replace("_", r"\_").replace("$", r"\$")
+        text = f"{t['line']} {step['line_no']}: {written}"
+        # Gently highlighting the wrong line is the L0 hint, so it's fine to show.
+        lines.append(f":orange-background[{text}]" if step["line_no"] == check["first_wrong_step"] else text)
+    st.markdown("  \n".join(lines))
+
+
+def chat(t):
+    state = st.session_state.tutor
+    state["language"] = st.session_state.lang  # the sidebar toggle applies from the next hint
+
+    for entry in state["history"]:
+        with st.chat_message("assistant" if entry["role"] == "tutor" else "user"):
+            st.write(entry["text"])
+
+    if state["solved"]:
+        st.success(t["solved"])
+        return
+
+    reply = st.chat_input(t["reply"])
+    if reply:
+        fallbacks_before = state["fallbacks"]
+        try:
+            with st.spinner(t["thinking"]):
+                tutor_reply(state, reply)
+        except Exception as e:
+            st.session_state.error = friendly_error(e, t)
+        if state.get("llm_error") and state["fallbacks"] > fallbacks_before:
+            # The tutor still answered with a safe fixed hint, but say why it's short.
+            st.session_state.error = friendly_error(state["llm_error"], t)
+        st.rerun()
+
+
+def sidebar():
+    with st.sidebar:
+        choice = st.radio("Language / भाषा", ["English", "हिंदी"], key="lang_choice", horizontal=True)
+        st.session_state.lang = "hi" if choice == "हिंदी" else "en"
+        st.button("Start over", on_click=start_over, width="stretch")
+
+        with st.expander("Teacher view", expanded=False):
+            check = st.session_state.get("check")
+            state = st.session_state.get("tutor")
+            if not check:
+                st.caption("Nothing checked yet.")
+                return
+            # Deliberately no reference_answer or corrected_line here: the student can open this too.
+            st.write(f"**Wrong line:** {check['first_wrong_step']}")
+            st.write(f"**Error type:** {check['error_type']}")
+            st.write(f"**Decided by:** {check['decided_by']}")
+            if state:
+                st.write(f"**Hint level:** {state['hint_level']}  ·  **Stage:** {state['stage']}")
+                replies = [h for h in state["history"] if h["role"] == "student"]
+                if replies:
+                    st.dataframe(pd.DataFrame({
+                        "reply": [h["text"] for h in replies],
+                        "classified": [h["classification"] for h in replies],
+                        "by": [h["decided_by"] for h in replies],
+                    }), hide_index=True, width="stretch")
+
+
+def main():
+    st.set_page_config(page_title="Maths Tutor", page_icon="✏️", layout="wide")
+    sidebar()
+    t = TEXT[st.session_state.lang]
+    st.title(t["title"])
+
+    if st.session_state.get("error"):
+        st.warning(st.session_state.pop("error"))
+
+    if "extracted" not in st.session_state:
+        st.write(t["intro"])
+        choose_image(t)
+    elif not st.session_state.get("confirmed"):
+        confirm_transcription(t)
+    else:
+        if "check" not in st.session_state:
+            run_check(t)
+            st.rerun()
+        if st.session_state.check["first_wrong_step"] is None:
+            show_steps(t)
+            st.success(t["all_correct"])
+            if not st.session_state.get("celebrated"):
+                st.balloons()
+                st.session_state.celebrated = True
+            return
+        col_steps, col_chat = st.columns([2, 3])
+        with col_steps:
+            st.image(st.session_state.image_path, width="stretch")
+            show_steps(t)
+        with col_chat:
+            chat(t)
+
+
+main()

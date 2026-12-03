@@ -132,6 +132,38 @@ def _read_image(image_path, backend):
     return {"error": f"model returned the wrong JSON shape after {MAX_ATTEMPTS} attempts ({last_problem})"}
 
 
+def rebuild_sympy(steps, changed_line_nos, backend=None):
+    """After the student edits lines, redo sympy_expr for just those lines in one text-only call.
+
+    Returns {"steps": [...]} or {"error": "..."}. Lines not in changed_line_nos are left alone.
+    """
+    working = "\n".join(f"Line {s['line_no']}: {s['written_text']}" for s in steps)
+    wanted = ", ".join(str(n) for n in changed_line_nos)
+    prompt = f"""A student's maths working, line by line:
+{working}
+
+Write lines {wanted} as SymPy strings, exactly as written (mistakes included, do not correct them).
+Use * and **, Eq(left, right) for equations, a list like [Eq(x + 2, 0), Eq(x + 3, 0)] for "or".
+A line starting with "=" continues the previous line: write Eq(<previous expression>, <this expression>).
+Use null for a line that is words, not maths.
+Return ONLY JSON: {{"sympy": {{"<line number>": "<SymPy string or null>"}}}}"""
+    try:
+        data = ask_json(prompt, backend=backend)
+    except LLMError as e:
+        return {"error": str(e)}
+
+    new_exprs = data.get("sympy") if isinstance(data.get("sympy"), dict) else {}
+    updated = []
+    for step in steps:
+        step = dict(step)
+        if step["line_no"] in changed_line_nos:
+            expr = new_exprs.get(str(step["line_no"]))
+            # Same tidying as _validate: "null" strings become None.
+            step["sympy_expr"] = None if expr in (None, "", "null", "None") else str(expr)
+        updated.append(step)
+    return {"steps": updated}
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python extract.py <image_path> [groq|gemini|ollama]")

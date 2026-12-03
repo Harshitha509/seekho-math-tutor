@@ -3,3 +3,5 @@ ollama
 google-genai
 openai
 sympy
+streamlit
+pandas
