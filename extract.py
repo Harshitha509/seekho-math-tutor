@@ -27,7 +27,8 @@ Return ONLY a JSON object with this exact shape:
 }
 
 Rules for the fields:
-- "question": the question text as written on the page.
+- "question": the question text as written on the page. If there is a "Given:" line (or similar
+  data such as "a = 3, d = 2"), add it to the end of the question, NOT to the steps.
 - "steps": one entry per line of the student's working, in order, starting at line_no 1.
   Leave out labels like "Step 1:" or "Answer:", but keep everything else on the line.
 - "written_text": plain text. Use ^ for powers, / for fractions, sqrt() for roots.
