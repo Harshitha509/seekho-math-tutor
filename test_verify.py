@@ -1,15 +1,18 @@
 """Run extract + verify (backend from LLM_BACKEND in .env) on every sample and score against samples/expected.txt.
 
+Usage: python test_verify.py [image names...]   (no names = every image)
+
 expected.txt format, one image per line:
     quad_sign.jpeg: 2
     correct.jpeg: none
 """
 
+import hashlib
 import json
 import os
 import sys
 
-from extract import extract_steps
+from extract import PROMPT, extract_steps
 from llm import default_backend
 from verify import check_steps
 
@@ -20,7 +23,9 @@ CACHE_FILE = os.path.join(".cache", "extractions.json")
 
 
 def cached_extract(name, cache):
-    key = f"{default_backend()}:{name}"  # each backend transcribes differently, so cache them apart
+    # Backend and prompt are in the key: a different model or a prompt change must re-read the image.
+    prompt_id = hashlib.md5(PROMPT.encode()).hexdigest()[:8]
+    key = f"{default_backend()}:{prompt_id}:{name}"
     if key not in cache:
         result = extract_steps(os.path.join(SAMPLES_DIR, name))
         if "error" in result:
@@ -47,9 +52,9 @@ def load_expected(path):
 
 
 def main():
-    expected_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(SAMPLES_DIR, "expected.txt")
+    expected_path = os.path.join(SAMPLES_DIR, "expected.txt")
     expected = load_expected(expected_path)
-    images = sorted(f for f in os.listdir(SAMPLES_DIR) if f.lower().endswith(IMAGE_EXTS))
+    images = sys.argv[1:] or sorted(f for f in os.listdir(SAMPLES_DIR) if f.lower().endswith(IMAGE_EXTS))
 
     cache = {}
     if os.path.isfile(CACHE_FILE):

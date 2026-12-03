@@ -35,6 +35,10 @@ Rules for the fields:
   Write an equation as Eq(left, right). If the line has several equations joined by "or",
   write them as a list, e.g. [Eq(x + 2, 0), Eq(x + 3, 0)].
   Use null if the line is words, not maths.
+- A line that starts with "=" continues the previous line's expression. Its sympy_expr is
+  Eq(<previous line's expression>, <this line's expression>), e.g. after "a^(3+2)" the line
+  "= a^6" becomes Eq(a**(3+2), a**6). Its written_text stays as written, e.g. "= a^6".
+- Drop end marks that are not maths, such as "//", "||" or "∴", from both fields.
 """
 
 MAX_ATTEMPTS = 2  # one try plus one retry if the JSON parses but has the wrong shape

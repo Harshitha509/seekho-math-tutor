@@ -76,7 +76,7 @@ Return ONLY JSON:
 # ---------- SymPy side ----------
 
 def _parse(text):
-    """Turn a SymPy string into ("eq", [lhs - rhs, ...]) or ("expr", value). None if it can't be parsed."""
+    """Turn a SymPy string into ("eq", [(lhs, rhs), ...]) or ("expr", value). None if it can't be parsed."""
     if not text or not SAFE_EXPR.match(text) or "__" in text:
         return None
     try:
@@ -92,7 +92,7 @@ def _parse(text):
         lhs, rhs = items[0].lhs, items[0].rhs
         return ("expr", sympy.simplify(rhs)) if sympy.simplify(lhs - rhs) == 0 else ("false", None)
     if all(isinstance(item, sympy.Equality) for item in items):
-        return ("eq", [sympy.simplify(item.lhs - item.rhs) for item in items])
+        return ("eq", [(sympy.simplify(item.lhs), sympy.simplify(item.rhs)) for item in items])
     if len(items) == 1 and isinstance(items[0], sympy.Expr):
         return ("expr", sympy.simplify(items[0]))
     return None
@@ -112,12 +112,30 @@ def _same_value(a, b):
     return True
 
 
+def _differences(eq_items):
+    return [lhs - rhs for lhs, rhs in eq_items]
+
+
 def _solutions(eq_items):
-    symbol = list(eq_items[0].free_symbols)[0]
+    diffs = _differences(eq_items)
+    symbol = list(diffs[0].free_symbols)[0]
     found = set()
-    for d in eq_items:
+    for d in diffs:
         found |= set(sympy.solve(d, symbol))
     return found
+
+
+def _is_continuation(prev, cur):
+    """An equation right after an expression, e.g. a^(3+2) then Eq(a**(3+2), a**6)."""
+    return prev[0] == "expr" and cur[0] == "eq" and len(cur[1]) == 1
+
+
+def _next_anchor(anchor_text, cur_text):
+    """What the next line should be compared with. After "= a^6", that's a^6, not the equation."""
+    prev, cur = _parse(anchor_text), _parse(cur_text)
+    if prev and cur and _is_continuation(prev, cur):
+        return sympy.sstr(cur[1][0][1])
+    return cur_text
 
 
 def sympy_equivalent(prev_text, cur_text, allow_dropped_roots=True):
@@ -125,17 +143,21 @@ def sympy_equivalent(prev_text, cur_text, allow_dropped_roots=True):
     prev, cur = _parse(prev_text), _parse(cur_text)
     if prev is None or cur is None:
         return None
-    if prev[0] != cur[0] or prev[0] == "false":
-        return None
-
     try:
+        if _is_continuation(prev, cur):
+            # "= a^6" after "a^(3+2)": the student claims the new right side equals what came before.
+            return _same_value(prev[1], cur[1][0][1])
+
+        if prev[0] != cur[0] or prev[0] == "false":
+            return None
+
         if prev[0] == "expr":
             if prev[1].free_symbols != cur[1].free_symbols:
                 return None  # e.g. the student substituted given values; that needs context
             return _same_value(prev[1], cur[1])
 
-        prev_syms = set().union(*(d.free_symbols for d in prev[1]))
-        cur_syms = set().union(*(d.free_symbols for d in cur[1]))
+        prev_syms = set().union(*(d.free_symbols for d in _differences(prev[1])))
+        cur_syms = set().union(*(d.free_symbols for d in _differences(cur[1])))
         if prev_syms != cur_syms or len(prev_syms) != 1:
             return None  # only single-variable equations have a clear solution set
         before, after = _solutions(prev[1]), _solutions(cur[1])
@@ -188,7 +210,7 @@ def _check_steps(extracted):
 
         # Only parseable lines become the next anchor; a line of words shouldn't break the chain.
         if parsed:
-            anchor = expr
+            anchor = _next_anchor(anchor, expr)
 
     if wrong_line is None:
         # Every link held, so the last line should match the reference answer.
