@@ -1,0 +1,11 @@
+ap_formula.jpeg: 2
+arith.jpeg: 2
+correct.jpeg: none
+distributive.jpeg: 2
+exponent_error.jpeg: 3
+fraction_error.jpeg: 4
+linear_move.jpeg: 2
+percentage.jpeg: 3
+pythagoras.jpeg: 4
+quad_sign.jpeg: 2
+trig.jpeg: 2
