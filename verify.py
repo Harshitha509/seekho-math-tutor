@@ -56,16 +56,23 @@ question_sympy is null unless the question itself contains an expression or equa
     return ask_json(prompt)
 
 
-def _classify_error(extracted, line_no, reference_answer):
+def _classify_error(extracted, line_no, previous_text, wrong_text, finding, reference_answer):
+    # Giving the model only the two lines and SymPy's finding stops it inventing a story
+    # (it once said a student "correctly calculated the sum as 90" when they wrote 36 + 64).
+    finding_line = f"What SymPy found: {finding}" if finding else "SymPy could not check this line."
+    previous_label = "The question" if line_no == 1 else f"Line {line_no - 1} (previous line)"
     prompt = f"""Question: {extracted['question']}
-Student's working:
-{_steps_as_text(extracted)}
+{previous_label}: {previous_text}
+Line {line_no} (the first wrong line): {wrong_text}
+{finding_line}
+The correct final answer is {reference_answer}.
 
-Line {line_no} is the first wrong line. The correct final answer is {reference_answer}.
-Classify the mistake on line {line_no} as one of: {", ".join(ERROR_TYPES)}.
+Describe ONLY what changed wrongly between those two lines. Do not comment on any other line,
+and do not claim the student did something they did not write.
+Classify the mistake as one of: {", ".join(ERROR_TYPES)}.
 Return ONLY JSON:
 {{"error_type": "<one of the types>",
-  "explanation_for_tutor": "<one or two sentences: what the student did wrong and what they should have done>"}}"""
+  "explanation_for_tutor": "<one or two sentences: what changed wrongly between the two lines and what it should have been>"}}"""
     data = ask_json(prompt)
     error_type = data.get("error_type")
     if error_type not in ERROR_TYPES:
@@ -90,7 +97,7 @@ def _parse(text):
     if len(items) == 1 and isinstance(items[0], sympy.Equality) and not items[0].free_symbols:
         # A line with no variables, like 7*8 = 54, is either simply false or stands for its value.
         lhs, rhs = items[0].lhs, items[0].rhs
-        return ("expr", sympy.simplify(rhs)) if sympy.simplify(lhs - rhs) == 0 else ("false", None)
+        return ("expr", sympy.simplify(rhs)) if sympy.simplify(lhs - rhs) == 0 else ("false", (lhs, rhs))
     if all(isinstance(item, sympy.Equality) for item in items):
         return ("eq", [(sympy.simplify(item.lhs), sympy.simplify(item.rhs)) for item in items])
     if len(items) == 1 and isinstance(items[0], sympy.Expr):
@@ -169,6 +176,35 @@ def sympy_equivalent(prev_text, cur_text, allow_dropped_roots=True):
         return None
 
 
+def _show(value):
+    return sympy.sstr(value).replace("**", "^")
+
+
+def describe_difference(prev_text, cur_text):
+    """What SymPy found between two lines, in words. None if SymPy can't say."""
+    prev, cur = _parse(prev_text), _parse(cur_text)
+    if cur and cur[0] == "false":
+        lhs, rhs = cur[1]
+        return f"{_show(lhs)} equals {_show(sympy.simplify(lhs))}, but the student wrote {_show(rhs)}."
+    if prev is None or cur is None:
+        return None
+    try:
+        if _is_continuation(prev, cur):
+            return (f"The previous line equals {_show(prev[1])}, but this line says it equals "
+                    f"{_show(cur[1][0][1])}.")
+        if prev[0] == cur[0] == "expr":
+            return f"The previous line equals {_show(prev[1])}, but this line equals {_show(cur[1])}."
+        if prev[0] == cur[0] == "eq":
+            symbol = list(_differences(prev[1])[0].free_symbols)[0]
+            before = " or ".join(_show(s) for s in sorted(_solutions(prev[1]), key=sympy.default_sort_key))
+            # Don't print the student's solved value: SymPy rewrites sqrt(90) as 3*sqrt(10),
+            # which hides what they actually wrote. The LLM sees the line as written.
+            return f"The previous line means {symbol} = {before}, but this line gives a different value."
+    except Exception:
+        pass
+    return None
+
+
 # ---------- main entry point ----------
 
 def check_steps(extracted):
@@ -189,9 +225,14 @@ def _check_steps(extracted):
     anchor = ref.get("question_sympy")
     wrong_line, decided_by = None, None
     llm_checked = []
+    previous_text = extracted["question"]
+    previous_by_line = {}
+    final_mismatch = False
 
     for step in steps:
         expr = step["sympy_expr"]
+        previous_by_line[step["line_no"]] = (previous_text, anchor)
+        previous_text = step["written_text"]
         parsed = _parse(expr)
         if parsed and parsed[0] == "false":
             wrong_line, decided_by = step["line_no"], "sympy"
@@ -222,6 +263,7 @@ def _check_steps(extracted):
                 wrong_line, decided_by = llm_checked[0], "llm"
             else:
                 wrong_line, decided_by = steps[-1]["line_no"], "sympy"
+                final_mismatch = True
 
     if wrong_line is None:
         return {
@@ -232,7 +274,17 @@ def _check_steps(extracted):
             "reference_answer": reference_answer,
         }
 
-    error_type, explanation = _classify_error(extracted, wrong_line, reference_answer)
+    previous_text, previous_anchor = previous_by_line[wrong_line]
+    wrong_step = steps[wrong_line - 1]
+    if final_mismatch:
+        finding = "Every line follows from the one before, but this last line is not the correct answer."
+    elif decided_by == "sympy":
+        finding = describe_difference(previous_anchor, wrong_step["sympy_expr"])
+    else:
+        finding = None
+    error_type, explanation = _classify_error(
+        extracted, wrong_line, previous_text, wrong_step["written_text"], finding, reference_answer
+    )
     return {
         "first_wrong_step": wrong_line,
         "error_type": error_type,
