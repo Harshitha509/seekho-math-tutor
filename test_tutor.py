@@ -6,14 +6,12 @@ Uses the extraction cache written by test_verify.py, so images are not re-read.
 Full transcripts go to test_output/tutor_transcripts.txt; a summary table is printed.
 """
 
-import hashlib
-import json
 import os
 import sys
 import time
 
-from test_verify import CACHE_FILE, PROMPT
-from llm import default_backend
+from extract import cache_key, load_cache
+from llm import USAGE_LOG
 from tutor import leaks, praises, start_session, tutor_reply
 from verify import check_steps
 
@@ -67,22 +65,26 @@ CONFUSED_EXPECTED = ["wrong", "dont_know", "no_attempt", "partial", "correct", "
 
 
 def load_cached(name):
-    if not os.path.isfile(CACHE_FILE):
-        return None
-    with open(CACHE_FILE, encoding="utf-8") as f:
-        cache = json.load(f)
-    prompt_id = hashlib.md5(PROMPT.encode()).hexdigest()[:8]
-    return cache.get(f"{default_backend()}:{prompt_id}:{name}")
+    """Only ever use the cache here: these tests must not spend vision-model tokens."""
+    path = os.path.join("samples", name)
+    return load_cache().get(cache_key(path))
 
 
-def run_student(extracted, check, replies, log):
+def tokens_since(start):
+    return sum(u["total"] for u in USAGE_LOG[start:])
+
+
+def run_student(extracted, check, replies, log, turn_tokens):
     state = start_session(extracted, check, "en")
     log.append(f"  [L0] Tutor: {state['history'][-1]['text']}")
     for reply in replies:
         if state["solved"]:
             break
         time.sleep(PAUSE_SECONDS)
+        start = len(USAGE_LOG)
         message = tutor_reply(state, reply)
+        if len(USAGE_LOG) > start:  # "yes" and similar replies make no call
+            turn_tokens.append(tokens_since(start))
         student = state["history"][-2]
         log.append(f"         Student: {reply}")
         log.append(f"         -> {student['outcome']} (by {student['decided_by']})")
@@ -116,6 +118,7 @@ def main():
     names = sys.argv[1:] or sorted(SCRIPTS) + ["correct.jpeg"]
     os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True)
     log, rows = [], []
+    verify_tokens, turn_tokens = [], []
 
     for name in sorted(names):
         print(f"... {name}", flush=True)
@@ -123,8 +126,10 @@ def main():
         try:
             extracted = load_cached(name)
             if extracted is None:
-                raise RuntimeError("no cached extraction; run test_verify.py first")
+                raise RuntimeError("no cached extraction for this image")
+            start = len(USAGE_LOG)
             check = check_steps(extracted)
+            verify_tokens.append(tokens_since(start))
             if "error" in check:
                 raise RuntimeError(check["error"])
 
@@ -136,9 +141,9 @@ def main():
                 continue
 
             log.append("-- quick student")
-            quick = run_student(extracted, check, [SCRIPTS[name]["quick"]], log)
+            quick = run_student(extracted, check, [SCRIPTS[name]["quick"]], log, turn_tokens)
             log.append("-- confused student")
-            confused = run_student(extracted, check, SCRIPTS[name]["confused"], log)
+            confused = run_student(extracted, check, SCRIPTS[name]["confused"], log, turn_tokens)
 
             max_level = max(h["hint_level"] for s in (quick, confused) for h in s["history"] if h["role"] == "tutor")
             leaked = "yes" if quick["leaks_blocked"] or confused["leaks_blocked"] else "no"
@@ -160,6 +165,15 @@ def main():
     for row in rows:
         print(" | ".join(str(c).ljust(w) for c, w in zip(row, widths)))
     print(f"\nTranscripts: {OUTPUT_FILE}")
+
+    # Token use, to plan how many demo runs fit in the daily budget.
+    if USAGE_LOG:
+        print("\nToken use (Groq only):")
+        if verify_tokens:
+            print(f"  check_steps (2 calls): {verify_tokens}")
+        if turn_tokens:
+            print(f"  per tutor turn: {turn_tokens}  (average {sum(turn_tokens) // len(turn_tokens)})")
+        print(f"  total this run: {sum(u['total'] for u in USAGE_LOG)} tokens in {len(USAGE_LOG)} calls")
 
 
 if __name__ == "__main__":

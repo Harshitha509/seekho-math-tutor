@@ -36,7 +36,7 @@ def main():
         columns, times = [], {}
         for backend in BACKENDS:
             start = time.perf_counter()
-            result = extract_steps(path, backend)
+            result = extract_steps(path, backend, use_cache=False)
             times[backend] = time.perf_counter() - start
             totals[backend] += times[backend]
             columns.append([part for line in as_lines(result) for part in wrap(line, COL)])

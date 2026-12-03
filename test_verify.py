@@ -7,34 +7,15 @@ expected.txt format, one image per line:
     correct.jpeg: none
 """
 
-import hashlib
-import json
 import os
 import sys
 
-from extract import PROMPT, extract_steps
+from extract import extract_steps
 from llm import default_backend
 from verify import check_steps
 
 SAMPLES_DIR = "samples"
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
-# Free tiers are small and images cost a lot of tokens, so don't re-read images we've already transcribed.
-CACHE_FILE = os.path.join(".cache", "extractions.json")
-
-
-def cached_extract(name, cache):
-    # Backend and prompt are in the key: a different model or a prompt change must re-read the image.
-    prompt_id = hashlib.md5(PROMPT.encode()).hexdigest()[:8]
-    key = f"{default_backend()}:{prompt_id}:{name}"
-    if key not in cache:
-        result = extract_steps(os.path.join(SAMPLES_DIR, name))
-        if "error" in result:
-            return result  # don't cache failures, so the next run tries again
-        cache[key] = result
-        os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
-        with open(CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(cache, f, indent=2, ensure_ascii=False)
-    return cache[key]
 
 
 def load_expected(path):
@@ -56,17 +37,13 @@ def main():
     expected = load_expected(expected_path)
     images = sys.argv[1:] or sorted(f for f in os.listdir(SAMPLES_DIR) if f.lower().endswith(IMAGE_EXTS))
 
-    cache = {}
-    if os.path.isfile(CACHE_FILE):
-        with open(CACHE_FILE, encoding="utf-8") as f:
-            cache = json.load(f)
-
     print("Backend:", default_backend())
     correct = scored = 0
     for name in images:
         print("=" * 70)
         print(name)
-        extracted = cached_extract(name, cache)
+        # extract_steps caches by image hash, so re-runs don't re-read images.
+        extracted = extract_steps(os.path.join(SAMPLES_DIR, name))
         if "error" in extracted:
             print("  extract error:", extracted["error"])
             continue

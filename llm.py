@@ -14,6 +14,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 BACKENDS = ["groq", "gemini", "ollama"]
+
+# Groq's free-tier limits are per model, so reading images and the text work use different models.
+GROQ_VISION_DEFAULT = "qwen/qwen3.8-27b"
+GROQ_TEXT_DEFAULT = "openai/gpt-oss-120b"
+
+# Token usage of every call made in this process, so we can see what a demo costs.
+USAGE_LOG = []
 MAX_RETRIES = 4
 # If a provider says "come back in an hour", that's a daily quota, not a blip; give up instead.
 MAX_WAIT_SECONDS = 90
@@ -51,12 +58,25 @@ def _call_groq(prompt, image_path):
             encoded = base64.b64encode(f.read()).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:{_mime(image_path)};base64,{encoded}"}})
 
+    if image_path:
+        model = os.getenv("GROQ_VISION_MODEL", GROQ_VISION_DEFAULT)
+    else:
+        model = os.getenv("GROQ_TEXT_MODEL", GROQ_TEXT_DEFAULT)
+    extra = {}
+    if "gpt-oss" in model:
+        # A reasoning model: its thinking tokens count against the daily budget, so keep them short.
+        extra["reasoning_effort"] = "low"
+
     response = client.chat.completions.create(
-        model=_require("GROQ_MODEL"),
+        model=model,
         messages=[{"role": "user", "content": content}],
         response_format={"type": "json_object"},
         temperature=0,
+        **extra,
     )
+    usage = response.usage
+    USAGE_LOG.append({"model": model, "prompt": usage.prompt_tokens, "completion": usage.completion_tokens,
+                      "total": usage.total_tokens})
     return response.choices[0].message.content
 
 

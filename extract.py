@@ -1,10 +1,11 @@
 """Phase 1: turn a photo of a maths question + handwritten attempt into structured steps."""
 
+import hashlib
 import json
 import os
 import sys
 
-from llm import LLMError, ask_json
+from llm import LLMError, ask_json, default_backend
 
 # Windows consoles default to cp1252, which can't print symbols like θ or √.
 sys.stdout.reconfigure(encoding="utf-8")
@@ -43,6 +44,9 @@ Rules for the fields:
 
 MAX_ATTEMPTS = 2  # one try plus one retry if the JSON parses but has the wrong shape
 
+# Reading an image is the most expensive call, so each image is read once and remembered.
+CACHE_FILE = os.path.join(".cache", "extractions.json")
+
 
 def _validate(data):
     """Check the model's reply has the shape later phases rely on, and tidy it."""
@@ -69,14 +73,51 @@ def _validate(data):
     return {"question": data["question"].strip(), "steps": steps}
 
 
-def extract_steps(image_path, backend=None):
+def cache_key(image_path, backend=None):
+    """Same photo + same backend + same prompt = same transcription, whatever the file is called."""
+    with open(image_path, "rb") as f:
+        image_hash = hashlib.sha256(f.read()).hexdigest()[:16]
+    prompt_hash = hashlib.md5(PROMPT.encode()).hexdigest()[:8]
+    return f"{backend or default_backend()}:{prompt_hash}:{image_hash}"
+
+
+def load_cache():
+    if os.path.isfile(CACHE_FILE):
+        with open(CACHE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def _save_to_cache(key, result):
+    cache = load_cache()
+    cache[key] = result
+    os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
+    with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(cache, f, indent=2, ensure_ascii=False)
+
+
+def extract_steps(image_path, backend=None, use_cache=True):
     """Return {"question", "steps"} on success, or {"error": "..."} on failure. Never raises.
 
     backend is "groq", "gemini" or "ollama"; None means LLM_BACKEND from .env.
+    use_cache=False forces a fresh read (compare.py does this to time the models).
     """
     if not os.path.isfile(image_path):
         return {"error": f"Image not found: {image_path}"}
 
+    key = cache_key(image_path, backend)
+    if use_cache:
+        cached = load_cache().get(key)
+        if cached:
+            return cached
+
+    result = _read_image(image_path, backend)
+    if use_cache and "error" not in result:  # failures aren't cached, so the next try asks again
+        _save_to_cache(key, result)
+    return result
+
+
+def _read_image(image_path, backend):
     last_problem = ""
     for _ in range(MAX_ATTEMPTS):
         try:
