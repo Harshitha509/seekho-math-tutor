@@ -72,12 +72,13 @@ and do not claim the student did something they did not write.
 Classify the mistake as one of: {", ".join(ERROR_TYPES)}.
 Return ONLY JSON:
 {{"error_type": "<one of the types>",
-  "explanation_for_tutor": "<one or two sentences: what changed wrongly between the two lines and what it should have been>"}}"""
+  "explanation_for_tutor": "<one or two sentences: what changed wrongly between the two lines and what it should have been>",
+  "corrected_line": "<line {line_no} as it should have been written, plain text>"}}"""
     data = ask_json(prompt)
     error_type = data.get("error_type")
     if error_type not in ERROR_TYPES:
         error_type = "other"
-    return error_type, str(data.get("explanation_for_tutor", ""))
+    return error_type, str(data.get("explanation_for_tutor", "")), str(data.get("corrected_line", ""))
 
 
 # ---------- SymPy side ----------
@@ -272,6 +273,7 @@ def _check_steps(extracted):
             "explanation_for_tutor": "All steps are correct.",
             "decided_by": "llm" if llm_checked else "sympy",
             "reference_answer": reference_answer,
+            "reference_sympy": ref.get("reference_sympy"),
         }
 
     previous_text, previous_anchor = previous_by_line[wrong_line]
@@ -282,7 +284,7 @@ def _check_steps(extracted):
         finding = describe_difference(previous_anchor, wrong_step["sympy_expr"])
     else:
         finding = None
-    error_type, explanation = _classify_error(
+    error_type, explanation, corrected_line = _classify_error(
         extracted, wrong_line, previous_text, wrong_step["written_text"], finding, reference_answer
     )
     return {
@@ -291,4 +293,8 @@ def _check_steps(extracted):
         "explanation_for_tutor": explanation,
         "decided_by": decided_by,
         "reference_answer": reference_answer,
+        # Internal fields for the tutor, never shown to the student:
+        "reference_sympy": ref.get("reference_sympy"),
+        "corrected_line": corrected_line,  # for the leak check
+        "previous_sympy": previous_anchor,  # a corrected reply must follow from this
     }
