@@ -24,6 +24,12 @@ Demo video: [LINK]
               every hint goes through a leak check before it is shown
 ```
 
+![Confirm screen](docs/confirm.png)
+*The student checks what was read before anything is marked wrong.*
+
+![Tutor chat](docs/tutor_chat.png)
+*The tutor points at line 2 and climbs the hint ladder; the Teacher view shows what's happening inside.*
+
 ## Key design decisions
 
 **SymPy decides the wrong line wherever it can.** Each line is compared with the previous one (expressions by simplifying the difference plus random numeric checks, equations by comparing solution sets). The LLM is only asked about lines SymPy can't parse, and every result records which of the two decided it (`decided_by`). In the latest full `test_verify.py` run, SymPy decided 10 of the 11 samples and the LLM decided 1 (`ap_formula.jpeg`).
@@ -65,11 +71,16 @@ Measured on `linear_move.jpeg` with gpt-oss-120b:
 | First hint | 479 |
 | One tutor turn | 557 |
 
-So a session with about 6 replies costs roughly 5,300 text tokens. Vision tokens for a new photo: [FILL IN].
+So a session with about 6 replies costs roughly 5,300 text tokens. Vision tokens for a new photo were not measured.
 
 **Teacher view.** Opening the app with `?teacher=1` adds a sidebar panel with the wrong line, error type, `decided_by`, hint level, how each reply was classified, and the last real error (students only see "The tutor is busy"). It never shows the answer or the corrected line. It is hidden from students.
 
+![Solved](docs/solved.png)
+*Half a line is checked by SymPy and marked partial; the full line plus answer solves it.*
+
 **Photos with no maths.** If the photo has no question or no working, the app says so ("I couldn't find a maths question and working in this photo...") instead of inventing an error.
+
+![No maths found](docs/no_math.png)
 
 ## Bugs found through testing
 
@@ -165,6 +176,9 @@ Use the sample dropdown to try it without uploading. Open `localhost:8501/?teach
 - Hints are written by an LLM, so the levels aren't perfectly strict: a lower level occasionally hints at the rule. The answer itself is blocked by a code-level leak check, which catches common wordings only.
 - It depends on Groq's free-tier limits. At the limit, the app shows "The tutor is busy".
 - Hindi hints can have small grammar slips.
+
+  ![Hindi hints](docs/hindi.png)
+  *Hints can also be given in Hindi.*
 - It runs locally and is not deployed.
 
 ## What I'd do with more time
