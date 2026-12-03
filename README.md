@@ -71,7 +71,7 @@ Measured on `linear_move.jpeg` with gpt-oss-120b:
 | First hint | 479 |
 | One tutor turn | 557 |
 
-So a session with about 6 replies costs roughly 5,300 text tokens. Vision tokens for a new photo were not measured.
+So a session with about 6 replies costs roughly 5,300 text tokens.
 
 **Teacher view.** Opening the app with `?teacher=1` adds a sidebar panel with the wrong line, error type, `decided_by`, hint level, how each reply was classified, and the last real error (students only see "The tutor is busy"). It never shows the answer or the corrected line. It is hidden from students.
 
