@@ -8,8 +8,8 @@ per student turn to classify the reply (if SymPy couldn't) and write the next me
 import re
 
 import sympy
+from sympy.core.parameters import evaluate
 from sympy.parsing.sympy_parser import (
-    convert_xor,
     implicit_multiplication_application,
     parse_expr,
     standard_transformations,
@@ -35,48 +35,37 @@ SMALLER_STEP = ("They are still stuck after the most detailed hint. Break the st
 DONT_KNOW = ["don't know", "dont know", "do not know", "idk", "no idea", "not sure", "no clue",
              "pata nahi", "nahi pata", "पता नहीं", "नहीं पता", "मालूम नहीं"]
 
+# Replies like "yes" or "okay got it" show no work, so they get a nudge, not praise.
+ACK_WORDS = {"yes", "yeah", "yep", "ya", "ok", "okay", "k", "got", "it", "hmm", "sure", "right", "alright",
+             "fine", "understood", "haan", "han", "ha", "theek", "thik", "hai", "accha", "acha",
+             "हाँ", "हां", "ठीक", "है", "अच्छा", "समझ", "गया"}
+
+# Praise that must never follow a wrong or "don't know" reply.
+PRAISE = ["exactly right", "well done", "great", "good job", "getting closer", "almost", "nice", "excellent",
+          "brilliant", "perfect", "so close", "you're close", "close!",
+          "बहुत बढ़िया", "शाबाश", "बढ़िया", "सही दिशा", "करीब"]
+
 LANGUAGES = {"en": "simple English", "hi": "simple Hindi (Devanagari) that a Hinglish speaker finds easy; "
                                             "keep maths symbols and terms like 'equation' as they are"}
 
 # Functions a student might type; any other word in a reply is treated as plain English.
 MATH_WORDS = {"sqrt", "sin", "cos", "tan", "theta", "θ", "pi"}
-TRANSFORMS = standard_transformations + (implicit_multiplication_application, convert_xor)
+# A bare number after one of these words ("the answer is 4") is an answer, not just a number in a sentence.
+ANSWER_WORDS = {"is", "answer", "equals", "hai", "है"}
+TRANSFORMS = standard_transformations + (implicit_multiplication_application,)
+TOKEN = re.compile(r"(?P<word>[A-Za-zθऀ-ॿ]+(?:_\w+)?)|(?P<num>\d+(?:\.\d+)?)|(?P<op>[=+\-*/^()])")
 
 
 # ---------- reading maths out of a reply ----------
 
-def reply_to_sympy(text):
-    """Pull the maths out of a free-text reply, e.g. "I think 3x = 15" -> "Eq(3*x, 15)". None if none."""
-    text = (text.replace("×", "*").replace("−", "-").replace("÷", "/").replace("√", "sqrt")
-                .replace("²", "^2"))
-    tokens = re.findall(r"[A-Za-zθ]+|\d+(?:\.\d+)?|[=+\-*/^()]", text)
-
-    # Split into runs of maths tokens; an ordinary word ("think", "should") ends a run.
-    runs, current, has_words = [], [], False
-    for tok in tokens:
-        is_word = tok.isalpha() and len(tok) > 1 and tok.lower() not in MATH_WORDS
-        if is_word:
-            has_words = True
-            runs.append(current)
-            current = []
-        else:
-            current.append(tok)
-    runs.append(current)
-
-    # Prefer a run with "=", otherwise one with a number in it.
-    runs = [r for r in runs if any(t[0].isdigit() for t in r)]
-    if not runs:
-        return None
-    run = next((r for r in runs if "=" in r), max(runs, key=len))
-    if "=" not in run and has_words:
-        # "the 5 should become minus" is not the answer 5; leave sentences like that to the LLM.
-        return None
-    while run and run[0] in "=+*/^)":
-        run = run[1:]
-    while run and run[-1] in "=+-*/^(":
-        run = run[:-1]
-
-    sides = [s for s in " ".join(run).split("=") if s.strip()]
+def _to_sympy(tokens):
+    while tokens and tokens[0] in "=+*/^)":
+        tokens = tokens[1:]
+    while tokens and tokens[-1] in "=+-*/^(":
+        tokens = tokens[:-1]
+    # ^ becomes ** up front: SymPy's own ^ conversion runs too late for "cos^2 theta".
+    text = " ".join("theta" if t == "θ" else t for t in tokens).replace("^", "**")
+    sides = [s for s in text.split("=") if s.strip()]
     if not sides or not all(SAFE_EXPR.match(s) for s in sides):
         return None
     try:
@@ -90,71 +79,202 @@ def reply_to_sympy(text):
     return sympy.sstr(sympy.Eq(parsed[0], parsed[-1], evaluate=False))
 
 
-def _is_solved_form(reply_sympy):
-    """x = 5 counts as a final answer; 3x = 15 is right but not finished."""
-    parsed = _parse(reply_sympy)
+def maths_pieces(text):
+    """Every piece of maths in a reply, e.g. "2x + 6 = 14 so the answer is 4" -> ["Eq(2*x + 6, 14)", "4"]."""
+    text = (text.replace("×", "*").replace("−", "-").replace("÷", "/").replace("√", "sqrt")
+                .replace("²", "^2"))
+    # Students write "7 x 8" for times; an x between two numbers is multiplication, not the variable.
+    text = re.sub(r"(?<=[\d)])\s*x\s*(?=[\d(])", " * ", text)
+    runs, current, word_before, has_words = [], [], None, False
+    for match in TOKEN.finditer(text):
+        tok = match.group()
+        is_word = (match.lastgroup == "word" and len(tok) > 1 and "_" not in tok
+                   and tok.lower() not in MATH_WORDS)
+        if is_word:
+            has_words = True
+            if current:
+                runs.append((current, word_before))
+            current, word_before = [], tok.lower()
+        else:
+            current.append(tok)
+    if current:
+        runs.append((current, word_before))
+
+    pieces = []
+    for tokens, before in runs:
+        if not any(t[0].isdigit() for t in tokens):
+            continue
+        # "the 5 should become minus" is not the answer 5; a lone number needs "is"/"answer" before it.
+        only_numbers = not any(t[0].isalpha() for t in tokens)
+        if "=" not in tokens and only_numbers and has_words and before not in ANSWER_WORDS:
+            continue
+        piece = _to_sympy(tokens)
+        if piece:
+            pieces.append(piece)
+    return pieces
+
+
+def reply_to_sympy(text):
+    """The main piece of maths in a reply (an equation if there is one), or None."""
+    pieces = maths_pieces(text)
+    return next((p for p in pieces if p.startswith("Eq(")), pieces[0] if pieces else None)
+
+
+def _is_simplified(value):
+    """x = 5 is simplified; x = 15/3 isn't. Compares what was written with SymPy's simplified form."""
+    try:
+        with evaluate(False):
+            parsed = sympy.sympify(value, locals=LOCALS)
+    except Exception:
+        return False
+    items = list(parsed) if isinstance(parsed, (list, tuple)) else [parsed]
+    sides = [item.rhs if isinstance(item, sympy.Equality) else item for item in items]
+    return all(sympy.sstr(s) == sympy.sstr(sympy.simplify(s)) for s in sides)
+
+
+def _is_solved_form(value):
+    """x = 5 or a^5 counts as finished; 3x = 15 is right but not finished."""
+    parsed = _parse(value)
     if not parsed:
         return False
     if parsed[0] == "expr":
-        return not parsed[1].free_symbols
+        return True
     return all(isinstance(lhs, sympy.Symbol) and lhs not in rhs.free_symbols for lhs, rhs in parsed[1])
 
 
-def _as_final_answer(reply_sympy, reference_sympy):
+def _as_final_answer(piece, reference_sympy):
     """If the student just wrote "5" and the answer is x = 5, read it as x = 5."""
-    reply, ref = _parse(reply_sympy), _parse(reference_sympy)
+    reply, ref = _parse(piece), _parse(reference_sympy)
     if reply and ref and reply[0] == "expr" and ref[0] == "eq" and len(ref[1]) == 1:
         lhs = ref[1][0][0]
         if isinstance(lhs, sympy.Symbol):
             return sympy.sstr(sympy.Eq(lhs, reply[1], evaluate=False))
-    return reply_sympy
+    return piece
 
 
 def _normalise(text):
     return re.sub(r"\s+", "", str(text).lower()).replace("×", "*").replace("−", "-").replace("$", "")
 
 
-def _check_with_sympy(state, reply_sympy):
-    """Return (classification or None, note). None means SymPy couldn't decide."""
-    if not reply_sympy:
-        return None, None
-    ref = state["check"].get("reference_sympy")
+# ---------- SymPy checks ----------
 
-    if state["stage"] == "fix_line":
-        verdict = sympy_equivalent(state["check"].get("previous_sympy"), reply_sympy)
-        if verdict is None:
-            return None, None
-        if verdict is False:
-            return "wrong", "SymPy: the reply does not follow from the previous line."
-        # Right maths but just a copy of the previous line isn't a fix yet.
-        if state["wrong_line"] > 1:
-            previous = reply_to_sympy(state["steps"][state["wrong_line"] - 2]["written_text"])
-            if previous and _normalise(previous) == _normalise(reply_sympy):
-                return "partial", "SymPy: correct, but it only repeats the previous line."
-        return "correct", "SymPy: the corrected line follows from the previous line."
-
-    # Final answer stage.
-    final = _as_final_answer(reply_sympy, ref)
-    verdict = sympy_equivalent(ref, final, allow_dropped_roots=False) if ref else None
+def _check_line(state, piece):
+    """Is this piece a correct fix of the wrong line? ("correct" / "partial" / "wrong" / None)."""
+    parsed = _parse(piece)
+    if parsed and parsed[0] == "false":
+        return "wrong"  # e.g. "7 x 8 = 58": SymPy knows that's false without any context
+    verdict = sympy_equivalent(state["check"].get("previous_sympy"), piece)
     if verdict is None:
-        return None, None
-    if verdict and _is_solved_form(final):
-        return "correct", "SymPy: matches the reference answer."
-    if verdict:
-        return "partial", "SymPy: correct so far but not solved to the end."
-    return "wrong", "SymPy: does not match the reference answer."
+        return None
+    if verdict is False:
+        return "wrong"
+    # Right maths but just a copy of the previous line isn't a fix yet.
+    if state["wrong_line"] > 1:
+        previous = reply_to_sympy(state["steps"][state["wrong_line"] - 2]["written_text"])
+        if previous and _normalise(previous) == _normalise(piece):
+            return "partial"
+    return "correct"
 
 
-def _is_final_answer(state, reply_sympy):
-    """True only if SymPy confirms the reply is the finished, correct final answer."""
+def _check_final(state, pieces):
+    """Best verdict on the final answer among the pieces: (outcome or None, note)."""
     ref = state["check"].get("reference_sympy")
-    if not reply_sympy or not ref:
-        return False
-    final = _as_final_answer(reply_sympy, ref)
-    return bool(sympy_equivalent(ref, final, allow_dropped_roots=False)) and _is_solved_form(final)
+    if not ref or not pieces:
+        return None, None
+    candidates = list(pieces)
+    solved_eqs = [p for p in pieces if p.startswith("Eq(") and _is_solved_form(p)]
+    if len(solved_eqs) > 1:
+        # "x = 2 or x = 3" arrives as two pieces; together they are one answer.
+        candidates.append("[" + ", ".join(solved_eqs) + "]")
+
+    best = (None, None)
+    for piece in candidates:
+        final = _as_final_answer(piece, ref)
+        verdict = sympy_equivalent(ref, final, allow_dropped_roots=False)
+        if verdict and _is_solved_form(final) and _is_simplified(final):
+            return "solved", "SymPy: the final answer matches the reference."
+        if verdict and _is_solved_form(final):
+            best = ("partial", "SymPy: the value is right but not simplified. Ask them to simplify it.")
+        elif verdict and best[0] != "partial":
+            best = ("partial", "SymPy: correct so far but not solved to the end.")
+        elif verdict is False and best[0] is None:
+            best = ("wrong", "SymPy: the final answer does not match the reference.")
+    return best
 
 
-# ---------- leak check ----------
+def _match_case(state, pieces):
+    """A student may type C where the page says c; use the page's spelling so SymPy sees one variable."""
+    known = set()
+    sources = [s["sympy_expr"] for s in state["steps"]]
+    sources += [state["check"].get("previous_sympy"), state["check"].get("reference_sympy")]
+    for text in sources:
+        parsed = _parse(text)
+        if parsed and parsed[0] == "expr":
+            known |= parsed[1].free_symbols
+        elif parsed and parsed[0] == "eq":
+            known |= set().union(*((lhs - rhs).free_symbols for lhs, rhs in parsed[1]))
+    by_lower = {s.name.lower(): s for s in known}
+
+    fixed = []
+    for piece in pieces:
+        try:
+            with evaluate(False):
+                expr = sympy.sympify(piece, locals=LOCALS)
+            swap = {s: by_lower[s.name.lower()] for s in expr.free_symbols
+                    if s not in known and s.name.lower() in by_lower}
+            fixed.append(sympy.sstr(expr.xreplace(swap)) if swap else piece)
+        except Exception:
+            fixed.append(piece)
+    return fixed
+
+
+def _check_with_sympy(state, pieces):
+    """Decide the turn from the maths alone. Returns (outcome or None, note); may move to the final stage."""
+    if not pieces:
+        return None, None
+    pieces = _match_case(state, pieces)
+    if state["stage"] == "final_answer":
+        return _check_final(state, pieces)
+
+    verdicts = [(p, _check_line(state, p)) for p in pieces]
+    fixed = next((p for p, v in verdicts if v == "correct"), None)
+    if fixed is None and "wrong" not in [v for _, v in verdicts]:
+        if _check_final(state, pieces)[0] == "solved":
+            # e.g. ap_formula: SymPy can't compare a_10 with a_n, but it can confirm a_10 = 21.
+            return "solved", "SymPy: the reply contains the correct final answer."
+    if fixed is None:
+        decided = next((v for _, v in verdicts if v), None)
+        notes = {"wrong": "SymPy: the reply does not follow from the previous line.",
+                 "partial": "SymPy: correct, but it only repeats the previous line."}
+        return decided, notes.get(decided)
+
+    # The line is fixed. If the same reply also gives a final answer, check that too.
+    _move_to_final_stage(state, fixed)
+    rest = [p for p in pieces if p != fixed]
+    if not rest:
+        if _check_final(state, [fixed])[0] == "solved":
+            return "solved", "SymPy: the reply is already the correct final answer."
+        return "line_fixed", f"SymPy: line {state['wrong_line']} is now correct."
+    outcome, note = _check_final(state, rest)
+    if outcome is None:
+        return "line_fixed", f"SymPy: line {state['wrong_line']} is now correct."
+    return outcome, f"SymPy: line {state['wrong_line']} is now correct. {note}"
+
+
+def _pretty(piece):
+    """Eq(2*x + 6, 14) -> 2*x + 6 = 14, for showing the fixed line back in prompts."""
+    parsed = _parse(piece)
+    if parsed and parsed[0] == "eq":
+        return ", ".join(f"{sympy.sstr(lhs)} = {sympy.sstr(rhs)}" for lhs, rhs in parsed[1]).replace("**", "^")
+    return piece.replace("**", "^")
+
+
+def _move_to_final_stage(state, fixed_line):
+    state["stage"], state["fixed_line"] = "final_answer", _pretty(fixed_line)
+    state["hint_level"] = 0  # fresh ladder for the rest of the problem
+
+
+# ---------- leak and tone checks ----------
 
 def _secrets(state):
     """Strings a hint must never contain. Checked in code, not by another LLM call."""
@@ -180,47 +300,76 @@ def leaks(state, message):
             continue
         if secret.replace(".", "").isdigit():
             # A bare number only leaks as a whole number, so "15" doesn't match "150".
-            if re.search(rf"(?<![\d.]){re.escape(secret)}(?![\d.])", text):
+            if re.search(rf"(?<![\d.]){re.escape(secret)}(?!\d|\.\d)", text):
                 return True
         elif secret in text:
             return True
     return False
 
 
-def _fallback_hint(state):
+def praises(message):
+    text = message.lower()
+    return any(word in text for word in PRAISE)
+
+
+def _is_empty_ack(text):
+    words = re.sub(r"[^\w\sऀ-ॿ]", " ", text.lower()).split()
+    return len(words) <= 4 and all(w in ACK_WORDS for w in words)
+
+
+def _nudge(state):
+    n = state["wrong_line"]
+    if state["stage"] == "final_answer":
+        return {"en": "Okay, show me: what final answer do you get?",
+                "hi": "ठीक है, लिखकर दिखाओ: आख़िरी जवाब क्या आता है?"}[state["language"]]
+    return {"en": f"Okay, show me: what does line {n} become?",
+            "hi": f"ठीक है, लिखकर दिखाओ: लाइन {n} क्या बनेगी?"}[state["language"]]
+
+
+def _fallback_hint(state, outcome=None):
     n = state["wrong_line"]
     line = state["steps"][n - 1]["written_text"]
+    if outcome == "solved":
+        return {"en": "Well done, that's the right answer!", "hi": "बहुत बढ़िया, यह सही जवाब है!"}[state["language"]]
+    if outcome == "line_fixed":
+        return {"en": f"Right, line {n} is correct now. Carry on: what final answer do you get?",
+                "hi": f"सही, लाइन {n} अब ठीक है। आगे बढ़ो: आख़िरी जवाब क्या आता है?"}[state["language"]]
     if state["stage"] == "final_answer":
-        return {"en": "Good, now keep going from your corrected line. What do you get at the end?",
-                "hi": "बढ़िया, अब अपनी सही की हुई लाइन से आगे बढ़ो। आख़िर में क्या आता है?"}[state["language"]]
+        return {"en": "Now keep going from your corrected line. What do you get at the end?",
+                "hi": "अब अपनी सही की हुई लाइन से आगे बढ़ो। आख़िर में क्या आता है?"}[state["language"]]
     return {"en": f'Look at line {n} again: "{line}". Compare it with the line before. What changed?',
             "hi": f'लाइन {n} को फिर से देखो: "{line}"। इसे पिछली लाइन से मिलाओ। क्या बदला?'}[state["language"]]
 
 
 # ---------- the one LLM call per turn ----------
 
-def _what_to_write(state, classification):
+def _what_to_write(state, outcome):
     level = state["hint_level"]
     up = min(level + 1, MAX_LEVEL)
-    up_guide = SMALLER_STEP if level == MAX_LEVEL else f"Write a level {up} hint. {LEVEL_GUIDE[up]}"
-    if state["stage"] == "fix_line":
-        correct = ("Praise them in a few words, then ask them to carry on from their corrected line "
-                   "and tell you the final answer.")
-    else:
-        correct = "They have the final answer. Praise them warmly in one or two sentences. No new question."
+    up_guide = SMALLER_STEP if level == MAX_LEVEL else f"Then write a level {up} hint. {LEVEL_GUIDE[up]}"
+    honest = "Start honestly, e.g. \"Not quite.\" No praise and no words like 'close' or 'almost'."
     rules = {
-        "correct": correct,
-        "partial": f"Say what is right so far, then give a fresh level {level} hint. {LEVEL_GUIDE[level]}",
-        "wrong": f"Be kind. {up_guide}",
-        "dont_know": f"Reassure them. {up_guide}",
+        "line_fixed": (f"They fixed line {state['wrong_line']} correctly. Praise that in a few words, then ask "
+                       "them to carry on from that line and tell you the final answer."),
+        "solved": "They have the correct final answer. Praise them warmly in one or two sentences. No new question.",
+        "partial": f"Say briefly what is right so far, then give a fresh level {level} hint. {LEVEL_GUIDE[level]}",
+        "wrong": f"{honest} {up_guide}",
+        "dont_know": f"Reassure them without praising. {up_guide}",
     }
-    if classification:
-        return f'The reply is "{classification}". {rules[classification]}'
-    lines = "\n".join(f"- {name}: {rule}" for name, rule in rules.items())
-    return f"First classify the reply as one of {', '.join(CLASSES)}, then write:\n{lines}"
+    if outcome:
+        return f"Outcome: {outcome}. {rules[outcome]}"
+
+    # SymPy couldn't decide, so the LLM classifies; "correct" maps to line_fixed or solved.
+    correct = rules["line_fixed"] if state["stage"] == "fix_line" else rules["solved"]
+    meaning = ("'correct' means they wrote the corrected line itself; explaining the idea in words "
+               "without writing the line is 'partial'. ") if state["stage"] == "fix_line" else ""
+    return (f"First classify the reply as one of {', '.join(CLASSES)}. {meaning}"
+            "Praise only real maths progress. Then write:\n"
+            f"- correct: {correct}\n- partial: {rules['partial']}\n"
+            f"- wrong: {rules['wrong']}\n- dont_know: {rules['dont_know']}")
 
 
-def _build_prompt(state, reply, classification, sympy_note, strict=False):
+def _build_prompt(state, reply, outcome, sympy_note, retry_reason=None):
     check = state["check"]
     n = state["wrong_line"]
     working = "\n".join(f"Line {s['line_no']}: {s['written_text']}" for s in state["steps"])
@@ -236,10 +385,14 @@ def _build_prompt(state, reply, classification, sympy_note, strict=False):
         task = f"This is your first message. Write a level 0 hint. {LEVEL_GUIDE[0]}"
     else:
         note = f"\n{sympy_note}" if sympy_note else ""
-        task = f'The student just replied: "{reply}"{note}\n{_what_to_write(state, classification)}'
+        task = f'The student just replied: "{reply}"{note}\n{_what_to_write(state, outcome)}'
 
-    strict_rule = ("\nYOUR LAST MESSAGE GAVE AWAY THE ANSWER. Do not write any corrected line, any "
-                   "value of the unknown, or the final answer. Only ask or point.") if strict else ""
+    retry_rule = {
+        None: "",
+        "leak": ("\nYOUR LAST MESSAGE GAVE AWAY THE ANSWER. Do not write any corrected line, any value of "
+                 "the unknown, or the final answer. Only ask or point."),
+        "praise": "\nYOUR LAST MESSAGE PRAISED A WRONG REPLY. Be kind but honest: no praise at all.",
+    }[retry_reason]
 
     return f"""You are a friendly maths teacher writing short notes in the margin of a Class 10 student's work.
 
@@ -258,25 +411,45 @@ Conversation so far:
 
 {task}
 
-Rules: 2-3 short sentences. Warm and encouraging, like a good teacher. Never write the corrected line,
-the value of the unknown, or the final answer. Write the message in {LANGUAGES[state['language']]}.{strict_rule}
-Return ONLY JSON: {{"classification": "<{'|'.join(CLASSES)} or null on the first message>", "message": "<your message>"}}"""
+Rules: 2-3 short sentences, kind and honest, like a good teacher. Never write the corrected line,
+the value of the unknown, or the final answer. Write the message in {LANGUAGES[state['language']]}.{retry_rule}
+Return ONLY JSON: {{"classification": "<{'|'.join(CLASSES)} or null>", "message": "<your message>"}}"""
 
 
-def _generate(state, reply, classification, sympy_note):
-    """One LLM call; a second only if the message leaked. Returns (classification, message)."""
-    for strict in (False, True):
+def _to_outcome(state, classification):
+    if classification == "correct":
+        return "line_fixed" if state["stage"] == "fix_line" else "solved"
+    return classification if classification in CLASSES else "wrong"
+
+
+def _generate(state, reply, outcome, sympy_note):
+    """One LLM call; one retry only if the message leaked or praised a wrong reply.
+
+    Returns (outcome, message).
+    """
+    retry_reason, got = None, outcome
+    for _ in range(2):
         try:
-            data = ask_json(_build_prompt(state, reply, classification, sympy_note, strict))
-        except LLMError:
+            data = ask_json(_build_prompt(state, reply, outcome, sympy_note, retry_reason))
+        except LLMError as e:
+            state["llm_error"] = str(e)  # the app turns this into a friendly "tutor is busy" note
             break
-        got = classification or data.get("classification")
+        got = outcome or _to_outcome(state, data.get("classification"))
         message = str(data.get("message", "")).strip()
-        solved_now = got == "correct" and state["stage"] == "final_answer"
+        if not message:
+            continue
         # Once they've given the answer themselves, repeating it in praise isn't a leak.
-        if message and (solved_now or not leaks(state, message)):
+        if got != "solved" and leaks(state, message):
+            state["leaks_blocked"] += 1
+            retry_reason = "leak"
+        elif got in ("wrong", "dont_know") and praises(message):
+            retry_reason = "praise"
+        else:
             return got, message
-    return classification or "dont_know", _fallback_hint(state)
+    state["fallbacks"] += 1
+    # Keep the classification we got (from SymPy or the LLM); only the wording falls back.
+    got = got or "dont_know"
+    return got, _fallback_hint(state, got)
 
 
 # ---------- public API ----------
@@ -295,6 +468,9 @@ def start_session(extracted, check, language="en"):
         "solved": False,
         "stage": "fix_line",  # then "final_answer"
         "fixed_line": None,
+        "leaks_blocked": 0,
+        "fallbacks": 0,
+        "llm_error": None,
     }
     if state["wrong_line"] is None:
         state["solved"] = True
@@ -311,34 +487,32 @@ def tutor_reply(state, student_text):
     if state["solved"]:
         return state["history"][-1]["text"]
     state["attempts"] += 1
+    pieces = maths_pieces(student_text)
 
-    reply_sympy = reply_to_sympy(student_text)
-    if any(phrase in student_text.lower() for phrase in DONT_KNOW) and not reply_sympy:
-        classification, note, decided_by = "dont_know", None, "rule"
+    if not pieces and _is_empty_ack(student_text):
+        # No LLM call: there is nothing to judge, just ask them to write it.
+        outcome, decided_by, message = "no_attempt", "rule", _nudge(state)
     else:
-        classification, note = _check_with_sympy(state, reply_sympy)
-        decided_by = "sympy" if classification else "llm"
-        if classification == "correct" and state["stage"] == "fix_line" and _is_final_answer(state, reply_sympy):
-            # They jumped straight to the right final answer: that finishes the problem.
-            state["stage"], state["fixed_line"] = "final_answer", student_text
-
-    classification, message = _generate(state, student_text, classification, note)
-    if classification not in CLASSES:
-        classification = "wrong"
-    if classification == "correct" and state["stage"] == "fix_line" and decided_by == "llm" and not reply_sympy:
-        # Knowing the rule isn't the same as fixing the line: only maths SymPy checked can move them on.
-        classification = "partial"
-        classification, message = _generate(state, student_text, classification, None)
-    state["history"].append({"role": "student", "text": student_text,
-                             "classification": classification, "decided_by": decided_by})
-
-    if classification == "correct":
-        if state["stage"] == "fix_line":
-            state["stage"], state["fixed_line"] = "final_answer", student_text
-            state["hint_level"] = 0  # fresh ladder for the rest of the problem
+        if not pieces and any(phrase in student_text.lower() for phrase in DONT_KNOW):
+            outcome, note, decided_by = "dont_know", None, "rule"
         else:
-            state["solved"] = True
-    elif classification in ("wrong", "dont_know"):
+            outcome, note = _check_with_sympy(state, pieces)
+            decided_by = "sympy" if outcome else "llm"
+        outcome, message = _generate(state, student_text, outcome, note)
+
+        if outcome == "line_fixed" and decided_by == "llm" and not pieces:
+            # Knowing the rule isn't the same as fixing the line: only written maths can move them on.
+            outcome, message = _generate(state, student_text, "partial", None)
+        elif outcome == "line_fixed" and decided_by == "llm":
+            _move_to_final_stage(state, student_text)
+
+    classification = {"line_fixed": "correct", "solved": "correct"}.get(outcome, outcome)
+    state["history"].append({"role": "student", "text": student_text, "classification": classification,
+                             "outcome": outcome, "decided_by": decided_by})
+
+    if outcome == "solved":
+        state["solved"] = True
+    elif outcome in ("wrong", "dont_know"):
         state["hint_level"] = min(state["hint_level"] + 1, MAX_LEVEL)
 
     state["history"].append({"role": "tutor", "text": message, "hint_level": state["hint_level"]})

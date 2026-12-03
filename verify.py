@@ -70,6 +70,13 @@ The correct final answer is {reference_answer}.
 Describe ONLY what changed wrongly between those two lines. Do not comment on any other line,
 and do not claim the student did something they did not write.
 Classify the mistake as one of: {", ".join(ERROR_TYPES)}.
+- arithmetic: a calculation slip with numbers, the method is right (7 x 8 = 54, 36 + 64 = 90).
+- concept: a rule applied wrongly, e.g. not multiplying into every term of a bracket, not changing
+  the sign when moving a term across "=", adding exponents wrongly or multiplying them, dividing
+  instead of multiplying to undo a division.
+- sign_error: only a + / - slip that is not a rule being misapplied (e.g. copying -3 as 3).
+- wrong_formula: using the wrong formula or identity (cos θ instead of cos² θ, wrong AP formula).
+- other: anything else.
 Return ONLY JSON:
 {{"error_type": "<one of the types>",
   "explanation_for_tutor": "<one or two sentences: what changed wrongly between the two lines and what it should have been>",

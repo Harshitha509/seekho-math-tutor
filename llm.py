@@ -135,7 +135,8 @@ def _call_with_retries(backend, prompt, image_path):
             if wait is None:
                 wait = 2 ** (attempt + 1)  # 2, 4, 8, 16 seconds
             if wait > MAX_WAIT_SECONDS:
-                raise LLMError(f"{backend} quota exhausted, retry in {wait / 60:.0f} minutes") from e
+                # Keep the provider's own words: "tokens per day" and "per minute" need different fixes.
+                raise LLMError(f"{backend} rate limit, retry in {wait / 60:.0f} min: {str(e)[:300]}") from e
             time.sleep(wait)
 
 
