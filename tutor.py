@@ -63,8 +63,6 @@ LEAD_INS = re.compile(r"^\s*(?:so|i think|is it|is the final answer|is the answe
 TOKEN = re.compile(r"(?P<word>[A-Za-zθऀ-ॿ]+(?:_\w+)?)|(?P<num>\d+(?:\.\d+)?)|(?P<op>[=+\-*/^()])")
 
 
-# ---------- reading maths out of a reply ----------
-
 def _to_sympy(tokens):
     while tokens and tokens[0] in "=+*/^)":
         tokens = tokens[1:]
@@ -165,8 +163,6 @@ def _as_final_answer(piece, reference_sympy):
 def _normalise(text):
     return re.sub(r"\s+", "", str(text).lower()).replace("×", "*").replace("−", "-").replace("$", "")
 
-
-# ---------- SymPy checks ----------
 
 def _check_line(state, piece):
     """Is this piece a correct fix of the wrong line? ("correct" / "partial" / "wrong" / None)."""
@@ -295,8 +291,6 @@ def _move_to_final_stage(state, fixed_line):
     state["hint_level"] = 0  # fresh ladder for the rest of the problem
 
 
-# ---------- leak and tone checks ----------
-
 def _secrets(state):
     """Strings a hint must never contain. Checked in code, not by another LLM call."""
     check = state["check"]
@@ -376,8 +370,6 @@ def _fallback_hint(state, outcome=None):
     return {"en": f'Look at line {n} again: "{line}". Compare it with the line before. What changed?',
             "hi": f'लाइन {n} को फिर से देखो: "{line}"। इसे पिछली लाइन से मिलाओ। क्या बदला?'}[state["language"]]
 
-
-# ---------- the one LLM call per turn ----------
 
 def _what_to_write(state, outcome):
     level = state["hint_level"]
@@ -488,8 +480,6 @@ def _generate(state, reply, outcome, sympy_note):
     got = got or "dont_know"
     return got, _fallback_hint(state, got)
 
-
-# ---------- public API ----------
 
 def start_session(extracted, check, language="en"):
     """Create the state dict and the tutor's first message (stored in state["history"])."""

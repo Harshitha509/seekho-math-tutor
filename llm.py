@@ -45,8 +45,6 @@ def _mime(image_path):
     return "image/png" if image_path.lower().endswith(".png") else "image/jpeg"
 
 
-# ---------- one function per backend: (prompt, image_path or None) -> raw text ----------
-
 def _call_groq(prompt, image_path):
     from openai import OpenAI
 
@@ -115,8 +113,6 @@ def _call_ollama(prompt, image_path):
 
 CALLERS = {"groq": _call_groq, "gemini": _call_gemini, "ollama": _call_ollama}
 
-
-# ---------- retries ----------
 
 def _status_code(error):
     # Each SDK names it differently: openai -> status_code, google-genai -> code, ollama -> status_code.

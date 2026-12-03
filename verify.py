@@ -22,8 +22,6 @@ SAFE_EXPR = re.compile(r"^[\w\s+\-*/^().,\[\]=]*$")
 LOCALS = {name: sympy.Symbol(name) for name in ["E", "I", "N", "S", "O", "Q", "beta", "gamma"]}
 
 
-# ---------- LLM helpers (backend chosen by LLM_BACKEND in .env) ----------
-
 def _steps_as_text(extracted):
     return "\n".join(f"Line {s['line_no']}: {s['written_text']}" for s in extracted["steps"])
 
@@ -87,8 +85,6 @@ Return ONLY JSON:
         error_type = "other"
     return error_type, str(data.get("explanation_for_tutor", "")), str(data.get("corrected_line", ""))
 
-
-# ---------- SymPy side ----------
 
 def _parse(text):
     """Turn a SymPy string into ("eq", [(lhs, rhs), ...]) or ("expr", value). None if it can't be parsed."""
@@ -212,8 +208,6 @@ def describe_difference(prev_text, cur_text):
         pass
     return None
 
-
-# ---------- main entry point ----------
 
 def check_steps(extracted):
     """Return where the student first went wrong. Returns {"error": ...} instead of raising."""
