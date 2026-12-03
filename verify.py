@@ -1,22 +1,17 @@
 """Phase 2: find the first step where the student's reasoning broke.
 
-SymPy decides whenever it can; Gemini is only asked about steps SymPy can't handle,
+SymPy decides whenever it can; the LLM is only asked about steps SymPy can't handle,
 to classify the error, and to produce a hidden reference answer.
 """
 
-import json
-import os
 import random
 import re
-import time
 
 import sympy
-from dotenv import load_dotenv
 from sympy.core.parameters import evaluate
 
-load_dotenv()
+from llm import ask_json
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
 ERROR_TYPES = ["sign_error", "wrong_formula", "arithmetic", "concept", "other"]
 
 # sympify() runs eval() under the hood, and these strings come from a model reading a photo.
@@ -27,35 +22,7 @@ SAFE_EXPR = re.compile(r"^[\w\s+\-*/^().,\[\]=]*$")
 LOCALS = {name: sympy.Symbol(name) for name in ["E", "I", "N", "S", "O", "Q", "beta", "gamma"]}
 
 
-# ---------- Gemini helpers ----------
-
-def _ask_gemini(prompt):
-    """Send a text prompt, get a JSON object back. Retries once on bad JSON, raises otherwise."""
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-    for attempt in range(2):
-        try:
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0),
-            )
-        except Exception as e:
-            # 503 means Google is overloaded right now; worth one more try after a pause.
-            if "503" in str(e) and attempt == 0:
-                time.sleep(10)
-                continue
-            raise
-        try:
-            data = json.loads(response.text)
-            if isinstance(data, dict):
-                return data
-        except (json.JSONDecodeError, TypeError):
-            pass
-    raise ValueError("Gemini did not return valid JSON")
-
+# ---------- LLM helpers (backend chosen by LLM_BACKEND in .env) ----------
 
 def _steps_as_text(extracted):
     return "\n".join(f"Line {s['line_no']}: {s['written_text']}" for s in extracted["steps"])
@@ -64,7 +31,7 @@ def _steps_as_text(extracted):
 def _ask_reference_and_judge(extracted):
     """One call for everything the LLM side needs before we know the wrong line.
 
-    The free Gemini tier allows ~20 requests a day, so we don't make one call per step.
+    Free tiers are tight (Gemini ~20 requests/day, Groq 8k tokens/minute), so no call per step.
     The line verdicts are only used for lines SymPy can't decide.
     """
     prompt = f"""Question: {extracted['question']}
@@ -86,7 +53,7 @@ Return ONLY JSON:
 SymPy rules: use * and **, write equations as Eq(left, right), several answers as a list
 like [Eq(x, 2), Eq(x, 3)]. Use the same variable names the student uses (e.g. x, theta, a_10).
 question_sympy is null unless the question itself contains an expression or equation."""
-    return _ask_gemini(prompt)
+    return ask_json(prompt)
 
 
 def _classify_error(extracted, line_no, reference_answer):
@@ -99,7 +66,7 @@ Classify the mistake on line {line_no} as one of: {", ".join(ERROR_TYPES)}.
 Return ONLY JSON:
 {{"error_type": "<one of the types>",
   "explanation_for_tutor": "<one or two sentences: what the student did wrong and what they should have done>"}}"""
-    data = _ask_gemini(prompt)
+    data = ask_json(prompt)
     error_type = data.get("error_type")
     if error_type not in ERROR_TYPES:
         error_type = "other"

@@ -1,4 +1,5 @@
 python-dotenv
 ollama
 google-genai
+openai
 sympy

@@ -1,4 +1,4 @@
-"""Run extract (Gemini) + verify on every sample and score against samples/expected.txt.
+"""Run extract + verify (backend from LLM_BACKEND in .env) on every sample and score against samples/expected.txt.
 
 expected.txt format, one image per line:
     quad_sign.jpeg: 2
@@ -10,24 +10,26 @@ import os
 import sys
 
 from extract import extract_steps
+from llm import default_backend
 from verify import check_steps
 
 SAMPLES_DIR = "samples"
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
-# Gemini's free tier allows ~20 requests a day, so don't re-read images we've already transcribed.
+# Free tiers are small and images cost a lot of tokens, so don't re-read images we've already transcribed.
 CACHE_FILE = os.path.join(".cache", "extractions.json")
 
 
 def cached_extract(name, cache):
-    if name not in cache:
-        result = extract_steps(os.path.join(SAMPLES_DIR, name), "gemini")
+    key = f"{default_backend()}:{name}"  # each backend transcribes differently, so cache them apart
+    if key not in cache:
+        result = extract_steps(os.path.join(SAMPLES_DIR, name))
         if "error" in result:
             return result  # don't cache failures, so the next run tries again
-        cache[name] = result
+        cache[key] = result
         os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
         with open(CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(cache, f, indent=2, ensure_ascii=False)
-    return cache[name]
+    return cache[key]
 
 
 def load_expected(path):
@@ -54,6 +56,7 @@ def main():
         with open(CACHE_FILE, encoding="utf-8") as f:
             cache = json.load(f)
 
+    print("Backend:", default_backend())
     correct = scored = 0
     for name in images:
         print("=" * 70)

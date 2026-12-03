@@ -4,9 +4,7 @@ import json
 import os
 import sys
 
-from dotenv import load_dotenv
-
-load_dotenv()
+from llm import LLMError, ask_json
 
 # Windows consoles default to cp1252, which can't print symbols like θ or √.
 sys.stdout.reconfigure(encoding="utf-8")
@@ -39,58 +37,11 @@ Rules for the fields:
   Use null if the line is words, not maths.
 """
 
-MAX_ATTEMPTS = 2  # one try plus one retry, as the model occasionally returns malformed JSON
+MAX_ATTEMPTS = 2  # one try plus one retry if the JSON parses but has the wrong shape
 
 
-def _call_ollama(image_path):
-    import ollama
-
-    model = os.getenv("OLLAMA_MODEL")
-    if not model:
-        raise RuntimeError("OLLAMA_MODEL is not set in .env")
-    response = ollama.chat(
-        model=model,
-        messages=[{"role": "user", "content": PROMPT, "images": [image_path]}],
-        format="json",
-        # Low temperature: we want a faithful copy, not creativity.
-        options={"temperature": 0},
-    )
-    return response["message"]["content"]
-
-
-def _call_gemini(image_path):
-    from google import genai
-    from google.genai import types
-
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not set in .env")
-    client = genai.Client(api_key=api_key)
-
-    with open(image_path, "rb") as f:
-        image_bytes = f.read()
-    mime = "image/png" if image_path.lower().endswith(".png") else "image/jpeg"
-
-    response = client.models.generate_content(
-        model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
-        contents=[types.Part.from_bytes(data=image_bytes, mime_type=mime), PROMPT],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0,
-        ),
-    )
-    return response.text
-
-
-BACKENDS = {"ollama": _call_ollama, "gemini": _call_gemini}
-
-
-def _validate(raw_text):
-    """Parse the model's reply and check it has the shape later phases rely on."""
-    data = json.loads(raw_text)
-
-    if not isinstance(data, dict):
-        raise ValueError("top level is not a JSON object")
+def _validate(data):
+    """Check the model's reply has the shape later phases rely on, and tidy it."""
     if not isinstance(data.get("question"), str):
         raise ValueError("'question' missing or not a string")
     if not isinstance(data.get("steps"), list) or not data["steps"]:
@@ -114,31 +65,31 @@ def _validate(raw_text):
     return {"question": data["question"].strip(), "steps": steps}
 
 
-def extract_steps(image_path, backend="gemini"):
-    """Return {"question", "steps"} on success, or {"error": "..."} on failure. Never raises."""
-    if backend not in BACKENDS:
-        return {"error": f"Unknown backend '{backend}'. Use one of: {', '.join(BACKENDS)}"}
+def extract_steps(image_path, backend=None):
+    """Return {"question", "steps"} on success, or {"error": "..."} on failure. Never raises.
+
+    backend is "groq", "gemini" or "ollama"; None means LLM_BACKEND from .env.
+    """
     if not os.path.isfile(image_path):
         return {"error": f"Image not found: {image_path}"}
 
     last_problem = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    for _ in range(MAX_ATTEMPTS):
         try:
-            raw = BACKENDS[backend](image_path)
-        except Exception as e:
-            # Connection/auth problems won't fix themselves on a retry, so stop here.
-            return {"error": f"{backend} call failed: {type(e).__name__}: {e}"}
+            data = ask_json(PROMPT, image_path=image_path, backend=backend)
+        except LLMError as e:
+            return {"error": str(e)}
         try:
-            return _validate(raw)
-        except (json.JSONDecodeError, ValueError) as e:
+            return _validate(data)
+        except ValueError as e:
             last_problem = str(e)
 
-    return {"error": f"{backend} returned invalid JSON after {MAX_ATTEMPTS} attempts ({last_problem})"}
+    return {"error": f"model returned the wrong JSON shape after {MAX_ATTEMPTS} attempts ({last_problem})"}
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python extract.py <image_path> [ollama|gemini]")
+        print("Usage: python extract.py <image_path> [groq|gemini|ollama]")
         sys.exit(1)
-    result = extract_steps(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "gemini")
+    result = extract_steps(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
     print(json.dumps(result, indent=2, ensure_ascii=False))

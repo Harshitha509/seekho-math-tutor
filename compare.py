@@ -1,4 +1,4 @@
-"""Run both extraction backends on every image in samples/ and print them side by side."""
+"""Run every extraction backend on each image in samples/ and print them side by side."""
 
 import os
 import time
@@ -6,9 +6,10 @@ import time
 from extract import extract_steps
 
 SAMPLES_DIR = "samples"
-BACKENDS = ["ollama", "gemini"]
+BACKENDS = ["groq", "ollama", "gemini"]
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
-COL = 50
+COL = 40
+WIDTH = COL * len(BACKENDS) + 3 * (len(BACKENDS) - 1)
 
 
 def as_lines(result):
@@ -40,16 +41,16 @@ def main():
             totals[backend] += times[backend]
             columns.append([part for line in as_lines(result) for part in wrap(line, COL)])
 
-        print("=" * (COL * 2 + 3))
+        print("=" * WIDTH)
         print(name)
         print(" | ".join(f"{b} ({times[b]:.1f}s)".ljust(COL) for b in BACKENDS))
-        print("-" * (COL * 2 + 3))
+        print("-" * WIDTH)
         height = max(len(c) for c in columns)
         for row in range(height):
             cells = [c[row] if row < len(c) else "" for c in columns]
             print(" | ".join(cell.ljust(COL) for cell in cells))
 
-    print("=" * (COL * 2 + 3))
+    print("=" * WIDTH)
     for b in BACKENDS:
         avg = totals[b] / len(images) if images else 0
         print(f"{b}: total {totals[b]:.1f}s, average {avg:.1f}s per image")
