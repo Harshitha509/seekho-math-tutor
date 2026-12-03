@@ -1,0 +1,3 @@
+python-dotenv
+ollama
+google-genai
