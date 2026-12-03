@@ -23,7 +23,7 @@ TEXT = {
         "check_title": "Is this what you wrote?",
         "check_help": "Fix any line I read wrongly, then press the button.",
         "question": "Question", "line": "Line", "written": "What you wrote",
-        "confirm": "This is what I wrote", "all_correct": "Every step is correct. Well done! 🎉",
+        "confirm": "This is what I wrote", "all_correct": "Every step is correct. Well done!",
         "your_steps": "Your working", "reply": "Type your answer or question...",
         "solved": "You solved it! Press 'Start over' to try another question.",
         "busy": "The tutor is busy right now. Please try again in a minute.",
@@ -40,7 +40,7 @@ TEXT = {
         "check_title": "क्या तुमने यही लिखा था?",
         "check_help": "जो लाइन गलत पढ़ी गई हो उसे ठीक करो, फिर बटन दबाओ।",
         "question": "सवाल", "line": "लाइन", "written": "तुमने क्या लिखा",
-        "confirm": "मैंने यही लिखा था", "all_correct": "हर स्टेप सही है। बहुत बढ़िया! 🎉",
+        "confirm": "मैंने यही लिखा था", "all_correct": "हर स्टेप सही है। बहुत बढ़िया!",
         "your_steps": "तुम्हारा हल", "reply": "अपना जवाब या सवाल लिखो...",
         "solved": "तुमने हल कर लिया! दूसरा सवाल करने के लिए 'Start over' दबाओ।",
         "busy": "ट्यूटर अभी व्यस्त है। एक मिनट बाद फिर कोशिश करो।",
@@ -142,7 +142,7 @@ def confirm_transcription(t):
     col_img, col_text = st.columns(2)
     col_img.image(st.session_state.image_path, width="stretch")
     with col_text:
-        question = st.text_input(t["question"], extracted["question"])
+        question = st.text_input(t["question"], without_label(extracted["question"]))
         table = pd.DataFrame({t["line"]: [s["line_no"] for s in extracted["steps"]],
                               t["written"]: [s["written_text"] for s in extracted["steps"]]})
         edited = st.data_editor(table, hide_index=True, num_rows="fixed", width="stretch",
@@ -257,7 +257,7 @@ def teacher_view():
 
 
 def main():
-    st.set_page_config(page_title="Seekho Maths Tutor", page_icon="✏️", layout="wide")
+    st.set_page_config(page_title="Seekho Maths Tutor", layout="wide")
     sidebar()
     page(TEXT[st.session_state.lang])
     teacher_view()

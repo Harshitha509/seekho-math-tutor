@@ -39,9 +39,21 @@ Demo video: [LINK]
 | L2 | Shows a worked example with different numbers |
 | L3 | Gives a targeted hint about the specific slip |
 
-After L3 the tutor asks a smaller question instead of giving more away. Student replies are checked with SymPy, not just by the LLM: explaining the fix in words doesn't count as fixing the line, and a correct final answer on its own gets "Now show me what line N should be".
+After L3 the tutor asks a smaller question instead of giving more away.
 
-**The leak check is in code, not another LLM call.** Before a hint is shown, it is checked for the reference answer and the corrected line, including forms like "x = 5" and "x is 5". A failed check means one retry, then a fixed safe hint. This is cheaper than a second model call and behaves the same every time.
+Student replies are checked with SymPy first:
+
+- A full line is compared with the line before the mistake.
+- If the student writes only one side (for example `2x + 6`), SymPy compares it with the matching side of the corrected line. If it's right, the tutor asks for the whole line.
+- A correct final answer on its own gets "Now show me what line N should be".
+- The LLM only classifies a reply when SymPy can't decide, such as a bare number answering a sub-question or a sentence with no maths. Even then, words or half a line never count as the fixed line: the student is moved on only when they write a whole line. If SymPy can't compare that line (for example, an unusual form), the LLM's judgement is used. The Teacher view shows which one decided each reply.
+
+**The leak check is in code, not another LLM call.** Before a hint is shown, it is checked for:
+
+- the reference answer and the corrected line, including forms like "x = 5" and "x is 5";
+- while the student is fixing the line, any number that is in the corrected line but not in what the student wrote (for `2x + 3 = 14` → `2x + 6 = 14`, that's 6). L3 may name the operation ("what is 2 × 3?") but not its result.
+
+A failed check means one retry with a stricter instruction, then a fixed safe hint. This is cheaper than a second model call and behaves the same every time. LaTeX the model writes (such as `3\times2`) is turned into plain text before it is shown.
 
 **Staying within free-tier limits.** Groq's free tier limits each model separately, so reading the photo and the text work (checking and tutoring) use two different models. Photo transcriptions are cached by a hash of the original file, so a sample is never sent twice. Images are shrunk to at most 1280 px (JPEG, quality 85) before sending.
 
@@ -61,8 +73,10 @@ So a session with about 6 replies costs roughly 5,300 text tokens. Vision tokens
 
 ## Bugs found through testing
 
-- The LLM marked a verbal explanation ("the +5 should change sign") as a fix. Now a fix only counts once SymPy confirms the rewritten line.
+- The LLM marked a verbal explanation ("the +5 should change sign") as a fix. Now words alone never count: the student has to write the line, and SymPy checks it wherever it can.
 - A correct final answer given in the same message as the fixed line was ignored. Now both are checked in one turn.
+- A hint said "For example, 3×2 becomes 6, not 8", using the student's own numbers and giving away the 6. Now hints are checked for numbers from the corrected line that the student hasn't written.
+- "it will be 2x + 6" was marked as a fix by the LLM, because SymPy couldn't compare one side with a whole equation. Now SymPy checks one side against the matching side of the corrected line, and the student is asked for the whole line.
 - A failed upload made the page re-read the same file forever (578 vision calls in 20 seconds in a stubbed test). Now each upload is read once, with a "Try again" button.
 
 ## Models I tried

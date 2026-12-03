@@ -16,7 +16,7 @@ from sympy.parsing.sympy_parser import (
 )
 
 from llm import LLMError, ask_json
-from verify import LOCALS, SAFE_EXPR, _parse, sympy_equivalent
+from verify import LOCALS, SAFE_EXPR, _parse, _same_value, sympy_equivalent
 
 CLASSES = ["correct", "partial", "wrong", "dont_know"]
 MAX_LEVEL = 3
@@ -28,10 +28,10 @@ LEVEL_GUIDE = {
        "example. Good: 'When a term crosses the equals sign, what happens to it?' Bad: 'Remember the sign "
        "flips when you move a term. What happens to the sign?' Also bad: 'Think about what happens to each "
        "term when you multiply them by 2' (that describes the rule). Use no numbers from their working.",
-    2: "Show a short worked example of the same idea with DIFFERENT numbers (never the student's own "
-       "problem), then ask them to do their line the same way.",
-    3: "Give a very targeted hint about the exact part of their line that is wrong, "
-       "but don't write the corrected line or the answer.",
+    2: "Show a short worked example of the same idea using COMPLETELY DIFFERENT numbers: not one number "
+       "from the student's question or working may appear in it. Then ask them to do their line the same way.",
+    3: "Give a very targeted hint about the exact part of their line that is wrong. You may name the "
+       "operation to do (e.g. 'what is 2 × 3?') but never state its result, the corrected line or the answer.",
 }
 SMALLER_STEP = ("They are still stuck after the most detailed hint. Break the step into one even smaller "
                 "question they can answer, e.g. about a single sign or a single operation.")
@@ -60,6 +60,12 @@ TRANSFORMS = standard_transformations + (implicit_multiplication_application,)
 # Lead-ins a student may put before the maths ("is it 56?", "I think x = 4"); stripped before parsing.
 LEAD_INS = re.compile(r"^\s*(?:so|i think|is it|is the final answer|is the answer|the final answer is|"
                       r"the answer is|answer is|answer)\b[\s,:]*", re.IGNORECASE)
+NUMBER = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
+# LaTeX the model sometimes writes even when told not to; shown to students as plain symbols.
+# Longer commands first, so "\left" isn't read as "\le" + "ft".
+LATEX = [(r"\left", ""), (r"\right", ""), (r"\leq", "≤"), (r"\geq", "≥"), (r"\le", "≤"), (r"\ge", "≥"),
+         (r"\times", "×"), (r"\div", "÷"), (r"\cdot", "·"), (r"\pm", "±"), (r"\neq", "≠"),
+         (r"\theta", "θ"), (r"\pi", "π"), (r"\sqrt", "√"), (r"\(", ""), (r"\)", ""), (r"\[", ""), (r"\]", "")]
 TOKEN = re.compile(r"(?P<word>[A-Za-zθऀ-ॿ]+(?:_\w+)?)|(?P<num>\d+(?:\.\d+)?)|(?P<op>[=+\-*/^()])")
 
 
@@ -164,11 +170,29 @@ def _normalise(text):
     return re.sub(r"\s+", "", str(text).lower()).replace("×", "*").replace("−", "-").replace("$", "")
 
 
+def _check_one_side(state, parsed):
+    """The student wrote one side only ("2x + 6"). Compare it with the matching side of the corrected line.
+
+    Returns "partial" if it's right (the whole line is still wanted), "wrong", or None if SymPy can't tell.
+    """
+    corrected = _parse(reply_to_sympy(state["check"].get("corrected_line", "")) or "")
+    if not corrected or corrected[0] != "eq" or len(corrected[1]) != 1 or not parsed[1].free_symbols:
+        return None  # a bare number like "6" may answer a sub-question, so leave it to the LLM
+    # The matching side is the one with the same unknowns ("2x + 6" goes with "2x + 6", not with "14").
+    sides = [s for s in corrected[1][0] if s.free_symbols == parsed[1].free_symbols]
+    if any(_same_value(side, parsed[1]) for side in sides):
+        return "partial"
+    return "wrong" if len(sides) == 1 else None
+
+
 def _check_line(state, piece):
     """Is this piece a correct fix of the wrong line? ("correct" / "partial" / "wrong" / None)."""
     parsed = _parse(piece)
     if parsed and parsed[0] == "false":
         return "wrong"  # e.g. "7 x 8 = 58": SymPy knows that's false without any context
+    wrong = _parse(state["steps"][state["wrong_line"] - 1]["sympy_expr"])
+    if parsed and parsed[0] == "expr" and wrong and wrong[0] == "eq":
+        return _check_one_side(state, parsed)
     verdict = sympy_equivalent(state["check"].get("previous_sympy"), piece)
     if verdict is None:
         return None
@@ -260,7 +284,8 @@ def _check_with_sympy(state, pieces):
     if fixed is None:
         decided = next((v for _, v in verdicts if v), None)
         notes = {"wrong": "SymPy: the reply does not follow from the previous line.",
-                 "partial": "SymPy: correct, but it only repeats the previous line."}
+                 "partial": "SymPy: what they wrote is right, but it is only part of the line or repeats "
+                            "the previous line. Ask them to write the whole corrected line."}
         return decided, notes.get(decided)
 
     # The line is fixed. If the same reply also gives a final answer, check that too.
@@ -322,6 +347,30 @@ def leaks(state, message):
     return False
 
 
+def new_numbers(state):
+    """Numbers in the corrected line that the student hasn't written: for distributive, the 6 in 2x + 6."""
+    wrong = state["steps"][state["wrong_line"] - 1]["written_text"]
+    seen = set(NUMBER.findall(wrong))
+    # Numbers the student typed in replies are theirs already, so repeating them gives nothing away.
+    seen |= {n for h in state["history"] if h["role"] == "student" for n in NUMBER.findall(h["text"])}
+    return set(NUMBER.findall(state["check"].get("corrected_line", ""))) - seen
+
+
+def number_leaks(state, message):
+    # "line 2" is a line number, not maths.
+    text = re.sub(r"\b(?:line|लाइन)\s*\d+", " ", message, flags=re.IGNORECASE)
+    return bool(new_numbers(state) & set(NUMBER.findall(text)))
+
+
+def plain_text(message):
+    """Turn LaTeX like "3\\times2" or "$x$" into plain text before a student sees it."""
+    for latex, plain in LATEX:
+        message = message.replace(latex, plain)
+    message = re.sub(r"\\frac\{([^{}]*)\}\{([^{}]*)\}", r"(\1)/(\2)", message)
+    message = re.sub(r"\\([A-Za-z]+)", r"\1", message)  # any other command: keep the word, drop the \\
+    return message.replace("$", "").replace("{", "").replace("}", "")
+
+
 def praises(message):
     text = message.lower()
     return any(word in text for word in PRAISE)
@@ -364,6 +413,13 @@ def _fallback_hint(state, outcome=None):
     if outcome == "line_fixed":
         return {"en": f"Right, line {n} is correct now. Carry on: what final answer do you get?",
                 "hi": f"सही, लाइन {n} अब ठीक है। आगे बढ़ो: आख़िरी जवाब क्या आता है?"}[state["language"]]
+    if outcome == "partial" and state["stage"] == "fix_line":
+        # e.g. they wrote one side right ("2x + 6"): don't send them back to "what changed?".
+        if state["steps"][n - 1]["sympy_expr"].startswith("Eq("):
+            return {"en": f"That part is right. Now write the whole of line {n}, both sides of the = sign.",
+                    "hi": f"यह हिस्सा सही है। अब पूरी लाइन {n} लिखो, = के दोनों तरफ़।"}[state["language"]]
+        return {"en": f"That part is right. Now write the whole of line {n}.",
+                "hi": f"यह हिस्सा सही है। अब पूरी लाइन {n} लिखो।"}[state["language"]]
     if state["stage"] == "final_answer":
         return {"en": "Now keep going from your corrected line. What do you get at the end?",
                 "hi": "अब अपनी सही की हुई लाइन से आगे बढ़ो। आख़िर में क्या आता है?"}[state["language"]]
@@ -420,6 +476,9 @@ def _build_prompt(state, reply, outcome, sympy_note, retry_reason=None):
         "leak": ("\nYOUR LAST MESSAGE GAVE AWAY THE ANSWER. Do not write any corrected line, any value of "
                  "the unknown, or the final answer. Only ask or point."),
         "praise": "\nYOUR LAST MESSAGE PRAISED A WRONG REPLY. Be kind but honest: no praise at all.",
+        "numbers": ("\nYOUR LAST MESSAGE USED A NUMBER FROM THE CORRECTED LINE, WHICH GIVES IT AWAY. Use no "
+                    "number from the corrected line. Any example must use completely different numbers from "
+                    "the student's problem; or just ask a question with no numbers."),
     }[retry_reason]
 
     return f"""You are a friendly maths teacher writing short notes in the margin of a Class 10 student's work.
@@ -441,7 +500,8 @@ Conversation so far:
 
 Rules: 2-3 short sentences, specific and kind, like a teacher's note in the margin. No generic chatbot
 phrases such as "Keep up the great work!", "Great effort!" or "You've got this!". Never write the corrected line,
-the value of the unknown, or the final answer. Write the message in {LANGUAGES[state['language']]}.{retry_rule}
+the value of the unknown, or the final answer. Plain text only: no LaTeX, no $ signs, no backslashes;
+write × for times and ÷ for divide. Write the message in {LANGUAGES[state['language']]}.{retry_rule}
 Return ONLY JSON: {{"classification": "<{'|'.join(CLASSES)} or null>", "message": "<your message>"}}"""
 
 
@@ -464,13 +524,17 @@ def _generate(state, reply, outcome, sympy_note):
             state["llm_error"] = str(e)  # the app turns this into a friendly "tutor is busy" note
             break
         got = outcome or _to_outcome(state, data.get("classification"))
-        message = str(data.get("message", "")).strip()
+        message = plain_text(str(data.get("message", ""))).strip()
         if not message:
             continue
         # Once they've given the answer themselves, repeating it in praise isn't a leak.
         if got != "solved" and leaks(state, message):
             state["leaks_blocked"] += 1
             retry_reason = "leak"
+        elif state["stage"] == "fix_line" and got not in ("line_fixed", "solved") and number_leaks(state, message):
+            # At every level: L3 may name the operation ("2 × 3"), but never its result.
+            state["leaks_blocked"] += 1
+            retry_reason = "numbers"
         elif got in ("wrong", "dont_know") and praises(message):
             retry_reason = "praise"
         else:
@@ -535,9 +599,12 @@ def tutor_reply(state, student_text):
             if outcome == "solved":  # the LLM decided it (SymPy couldn't): still use the fixed wording
                 message = _solved_message(state)
 
-        if outcome == "line_fixed" and decided_by == "llm" and not pieces:
-            # Knowing the rule isn't the same as fixing the line: only written maths can move them on.
-            outcome, message = _generate(state, student_text, "partial", None)
+        wrong_is_eq = state["steps"][state["wrong_line"] - 1]["sympy_expr"].startswith("Eq(")
+        half_line = wrong_is_eq and not any(p.startswith("Eq(") for p in pieces)
+        if outcome == "line_fixed" and decided_by == "llm" and (not pieces or half_line):
+            # Knowing the rule, or writing one side, isn't fixing the line: they must write the whole line.
+            outcome, message = _generate(state, student_text, "partial",
+                                         "Ask them to write the whole corrected line.")
         elif outcome == "line_fixed" and decided_by == "llm":
             _move_to_final_stage(state, student_text)
             if state.get("answer_given"):
