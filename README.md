@@ -2,7 +2,7 @@
 
 A Class 10 student uploads a photo of a maths question and their handwritten attempt. The app finds the first line where their thinking broke and guides them to fix it with hints, without giving away the answer.
 
-Demo video: [LINK]
+Demo video: https://drive.google.com/drive/folders/1fzjUM1ruiKHWnPRi0Ga7sQsXT9z6I--m?usp=drive_link
 
 ## How it works
 
